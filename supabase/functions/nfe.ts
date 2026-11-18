@@ -26,6 +26,13 @@
 //     Valores sempre em CENTAVOS inteiros; Idempotency-Key estável por nota.
 // ============================================================
 import { createClient } from 'npm:@supabase/supabase-js@2';
+// Núcleo do fluxo de consulta/cancelamento (enviar JUNTO no deploy, mesmo diretório)
+import {
+  type Nota, type ResultadoEmissao, type ResultadoCancelamento, type Provedor, type DepsNfe,
+  interpretarConsultaSysVelox, interpretarCancelamentoSysVelox, classificarErroCancelamento,
+  validarXmlAutorizacao, validarXmlEventoCancelamento, parseDataHoraFiscal,
+  planoEmissao, executarPlano, consultarNota, cancelarNota,
+} from './nfe-nucleo.ts';
 
 // Proteção contra o erro intermitente "JWT issued at future" (PGRST303) —
 // mesmo padrão das outras funções do projeto.
@@ -59,23 +66,7 @@ function resposta(corpo: unknown, status = 200) {
 // ------------------------------------------------------------
 // Tipos e utilidades
 // ------------------------------------------------------------
-type Nota = Record<string, any>;
-type ResultadoEmissao = {
-  status: 'autorizada' | 'rejeitada' | 'processando' | 'erro';
-  codigo_status?: string; motivo?: string; chave?: string; protocolo?: string;
-  data_autorizacao?: string; provedor_ref?: string; xml?: string; pdf?: Uint8Array;
-  numero?: number; serie?: number; simulado?: boolean;
-  nova_chave_idempotencia?: boolean;   // true = o próximo envio precisa de Idempotency-Key nova
-};
-type ResultadoCancelamento = {
-  ok: boolean; status: 'cancelada' | 'cancelando' | 'autorizada'; motivo?: string; protocolo?: string; xml?: string;
-};
-interface Provedor {
-  emitir(nota: Nota): Promise<ResultadoEmissao>;
-  consultar(nota: Nota): Promise<ResultadoEmissao>;
-  cancelar(nota: Nota, justificativa: string): Promise<ResultadoCancelamento>;
-  enviarEmail(nota: Nota, email: string): Promise<{ ok: boolean; mensagem: string }>;
-}
+// (tipos Nota / ResultadoEmissao / ResultadoCancelamento / Provedor: ver nfe-nucleo.ts)
 
 function xmlEsc(v: unknown): string {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
@@ -196,7 +187,16 @@ const provedorSimulacao: Provedor = {
     };
   },
   async consultar(nota) {
+    // Simulação não tem "outro lado": nada muda. Um "cancelando" que ficou para trás
+    // (falha de gravação) volta para autorizada depois da espera — sem valor fiscal.
+    if (nota.status === 'autorizada' || nota.status === 'cancelando') return { status: 'autorizada' };
+    if (nota.status === 'cancelada') return { status: 'cancelada', cancelamento: {} };
     return { status: nota.status, codigo_status: nota.codigo_status, motivo: nota.motivo, chave: nota.chave, protocolo: nota.protocolo };
+  },
+  async verificarAutorizacao(nota) {
+    // na simulação a "autorização" é o próprio ERP: a data gravada na emissão é a referência
+    const data = parseDataHoraFiscal(nota.data_autorizacao);
+    return data ? { ok: true, valor: { data } } : { ok: false, motivo: 'Nota de simulação sem data de autorização gravada.' };
   },
   async cancelar(nota, justificativa) {
     const t = agoraBrasilia();
@@ -208,10 +208,15 @@ const provedorSimulacao: Provedor = {
     <chNFe>${nota.chave}</chNFe><dhEvento>${t.iso}</dhEvento><tpEvento>110111</tpEvento><nSeqEvento>1</nSeqEvento>
     <detEvento versao="1.00"><descEvento>Cancelamento</descEvento><nProt>${xmlEsc(nota.protocolo)}</nProt><xJust>${xmlEsc(justificativa)}</xJust></detEvento>
   </infEvento></evento>
-  <retEvento versao="1.00"><infEvento><cStat>135</cStat><xMotivo>SIMULACAO - Evento registrado</xMotivo><nProt>${protocolo}</nProt></infEvento></retEvento>
+  <retEvento versao="1.00"><infEvento><tpAmb>2</tpAmb><cStat>135</cStat><xMotivo>SIMULACAO - Evento registrado</xMotivo><chNFe>${nota.chave}</chNFe><tpEvento>110111</tpEvento><nSeqEvento>1</nSeqEvento><dhRegEvento>${t.iso}</dhRegEvento><nProt>${protocolo}</nProt></infEvento></retEvento>
 </procEventoNFe>
 `;
-    return { ok: true, status: 'cancelada', motivo: 'SIMULAÇÃO — cancelamento registrado (sem valor fiscal)', protocolo, xml };
+    // passa pelo MESMO validador do evento real (aceitando só o protocolo "SIMCANC…" da simulação)
+    const v = validarXmlEventoCancelamento(xml, nota.chave, { protocoloAutorizacao: nota.protocolo || null, simulacao: true });
+    return {
+      desfecho: 'confirmado', motivo: 'SIMULAÇÃO — cancelamento registrado (sem valor fiscal)',
+      cancelamento: v.ok ? { evidencia: v.valor, xml } : { falha_documento: v.motivo },
+    };
   },
   async enviarEmail(_nota, email) {
     return { ok: true, mensagem: `SIMULAÇÃO: nenhum e-mail foi enviado de verdade (seria para ${email}).` };
@@ -416,45 +421,36 @@ async function svDefinirSerie(usuario: string) {
   }
 }
 
-// Lê o documento na SysVelox e traduz o status para o do ERP
-async function svResultado(id: string, baixarArquivos: boolean): Promise<ResultadoEmissao> {
+// Lê o documento na SysVelox e traduz o status para o do ERP.
+// A tradução (incluindo validação dos XMLs e datas) fica em nfe-nucleo.ts.
+//   estrito = emissão: falha ao baixar XML/PDF de nota autorizada continua sendo erro (comportamento anterior).
+async function svResultado(id: string, nota: Nota, opcoes: { xml?: boolean; pdf?: boolean; estrito?: boolean } = {}): Promise<ResultadoEmissao> {
   const doc = await svJson(`/v1/notas/${encodeURIComponent(id)}`);
-  const st = String(doc.status || '');
-  if (st === 'authorized') {
-    const r: ResultadoEmissao = {
-      status: 'autorizada', codigo_status: '100',
-      motivo: doc.simulado ? 'Autorizada no SANDBOX da SysVelox (simulada, sem valor fiscal)' : 'Autorizado o uso da NF-e',
-      chave: doc.chave_acesso || undefined, protocolo: doc.protocolo || undefined, provedor_ref: id,
-      numero: doc.numero ?? undefined, serie: doc.serie ?? undefined, simulado: !!doc.simulado,
-      data_autorizacao: new Date().toISOString(),
-    };
-    if (baixarArquivos) {
-      r.xml = await (await svFetch(`/v1/notas/${encodeURIComponent(id)}/xml`, { aceitar: 'application/xml' })).text();
-      r.pdf = new Uint8Array(await (await svFetch(`/v1/notas/${encodeURIComponent(id)}/danfe?tipo=a4`, { aceitar: 'application/pdf' })).arrayBuffer());
+  const st = String(doc?.status || '');
+  const arquivos: { xml?: string; xmlErro?: string; pdf?: Uint8Array } = {};
+  if (opcoes.xml && (st === 'authorized' || st === 'cancelled')) {
+    try { arquivos.xml = await (await svFetch(`/v1/notas/${encodeURIComponent(id)}/xml`, { aceitar: 'application/xml' })).text(); }
+    catch (e) {
+      if (opcoes.estrito && st === 'authorized') throw e;
+      arquivos.xmlErro = e instanceof ErroSysVelox ? `${e.codigo}: ${e.message}` : (e as Error).message;
     }
-    return r;
   }
-  if (st === 'rejected') {
-    return { status: 'rejeitada', codigo_status: doc.rejeicao?.codigo ? String(doc.rejeicao.codigo) : undefined,
-      motivo: doc.rejeicao?.motivo || 'Rejeitada pela SEFAZ.', provedor_ref: id, simulado: !!doc.simulado, nova_chave_idempotencia: true };
+  if (opcoes.pdf && st === 'authorized') {
+    try { arquivos.pdf = new Uint8Array(await (await svFetch(`/v1/notas/${encodeURIComponent(id)}/danfe?tipo=a4`, { aceitar: 'application/pdf' })).arrayBuffer()); }
+    catch (e) { if (opcoes.estrito) throw e; }
   }
-  if (st === 'error') {
-    // transitório: a própria SysVelox tenta de novo
-    return { status: 'processando', codigo_status: doc.rejeicao?.codigo ? String(doc.rejeicao.codigo) : undefined,
-      motivo: 'Falha temporária de transmissão — a SysVelox está tentando de novo' + (doc.rejeicao?.motivo ? ': ' + doc.rejeicao.motivo : '.'),
-      provedor_ref: id };
-  }
-  if (st === 'cancelled') return { status: 'autorizada', motivo: 'Cancelada na SysVelox', provedor_ref: id };
-  return { status: 'processando', motivo: 'Processando na SysVelox…', provedor_ref: id };
+  return interpretarConsultaSysVelox(doc, arquivos, nota);
 }
 
 // Consulta a cada 2 s até sair de "processando" (limite ~40 s nesta chamada)
-async function svAcompanhar(id: string): Promise<ResultadoEmissao> {
+async function svAcompanhar(id: string, nota: Nota): Promise<ResultadoEmissao> {
   const fim = Date.now() + 40_000;
   for (;;) {
-    const r = await svResultado(id, false);
+    const r = await svResultado(id, nota);
     if (r.status !== 'processando' || Date.now() > fim) {
-      return r.status === 'autorizada' ? await svResultado(id, true) : r;
+      if (r.status === 'autorizada') return await svResultado(id, nota, { xml: true, pdf: true, estrito: true });
+      if (r.status === 'cancelada') return await svResultado(id, nota, { xml: true });
+      return r;
     }
     await espera(2000);
   }
@@ -478,7 +474,7 @@ const provedorSysVelox: Provedor = {
       const r = await svJson('/v1/nfe', { method: 'POST', body: JSON.stringify(corpoNfeSysVelox(nota.dados)), idempotencia: chaveIdem });
       if (!r?.id) throw new ErroSysVelox(502, 'SEM_ID', 'A SysVelox não devolveu o id do documento.');
       await supabase.from('notas_fiscais').update({ provedor_ref: r.id }).eq('id', nota.id);
-      return await svAcompanhar(r.id);
+      return await svAcompanhar(r.id, nota);
     } catch (e) {
       if (!(e instanceof ErroSysVelox)) throw e;
       const validacao = e.http === 400 || e.http === 422;
@@ -494,22 +490,41 @@ const provedorSysVelox: Provedor = {
     }
   },
   async consultar(nota) {
-    if (!nota.provedor_ref) return { status: nota.status, motivo: nota.motivo };
-    return await svAcompanhar(nota.provedor_ref);
+    if (!nota.provedor_ref) return { status: 'indeterminado', motivo: 'Nota sem referência na SysVelox — nada foi alterado.' };
+    if (nota.status === 'processando') return await svAcompanhar(nota.provedor_ref, nota);
+    // autorizada / cancelando / cancelada: uma leitura só (sem emitir, sem pedir cancelamento)
+    return await svResultado(nota.provedor_ref, nota, { xml: true, pdf: nota.status === 'autorizada' && !nota.pdf_path });
   },
-  async cancelar(nota, justificativa) {
-    if (!nota.provedor_ref) return { ok: false, status: 'autorizada', motivo: 'Nota sem referência na SysVelox.' };
+  async verificarAutorizacao(nota) {
+    if (!nota.provedor_ref) return { ok: false, motivo: 'Nota sem referência na SysVelox.' };
+    let xml: string;
+    try { xml = await (await svFetch(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/xml`, { aceitar: 'application/xml' })).text(); }
+    catch (e) { return { ok: false, motivo: 'XML autorizado indisponível — ' + (e as Error).message }; }
+    const v = validarXmlAutorizacao(xml, nota.chave);
+    if (!v.ok) return { ok: false, motivo: v.motivo };
+    if (!v.valor.data) return { ok: false, motivo: 'XML autorizado sem dhRecbto válido.' };
+    return { ok: true, valor: { data: v.valor.data, evidencia: v.valor } };
+  },
+  async cancelar(nota, justificativa): Promise<ResultadoCancelamento> {
+    if (!nota.provedor_ref) return { desfecho: 'recusado', motivo: 'Nota sem referência na SysVelox.' };
+    try { svChave(); } catch (e) { return { desfecho: 'recusado', motivo: (e as Error).message }; }   // nada foi enviado
+    let corpo: any;
     try {
-      const r = await svJson(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/cancelamento`, {
+      corpo = await svJson(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/cancelamento`, {
         method: 'POST', body: JSON.stringify({ justificativa }) });
-      if (r?.status !== 'cancelled') return { ok: false, status: 'autorizada', motivo: 'A SysVelox não confirmou o cancelamento.' };
-      let xml: string | undefined;
-      try { xml = await (await svFetch(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/xml`, { aceitar: 'application/xml' })).text(); } catch { /* opcional */ }
-      return { ok: true, status: 'cancelada', motivo: 'Cancelamento registrado na SEFAZ' + (nota.simulado ? ' (sandbox, simulado)' : ''), xml };
     } catch (e) {
-      if (!(e instanceof ErroSysVelox)) throw e;
-      return { ok: false, status: 'autorizada', motivo: e.message + (e.campo ? ` (campo: ${e.campo})` : '') };
+      if (!(e instanceof ErroSysVelox)) return { desfecho: 'pendente', motivo: (e as Error).message };
+      return { desfecho: classificarErroCancelamento(e.http, e.codigo), codigo: e.codigo,
+        motivo: e.message + (e.campo ? ` (campo: ${e.campo})` : '') };
     }
+    const arquivos: { xml?: string; xmlErro?: string } = {};
+    if (corpo?.status === 'cancelled') {
+      // Não há endpoint documentado para o XML do evento; o GET /xml só é aceito se o
+      // conteúdo for um procEventoNFe válido desta chave (validado em nfe-nucleo.ts).
+      try { arquivos.xml = await (await svFetch(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/xml`, { aceitar: 'application/xml' })).text(); }
+      catch (e) { arquivos.xmlErro = e instanceof ErroSysVelox ? `${e.codigo}: ${e.message}` : (e as Error).message; }
+    }
+    return interpretarCancelamentoSysVelox(corpo, arquivos, nota);
   },
   async enviarEmail() {
     return { ok: false, mensagem: 'A SysVelox não envia nota por e-mail. Baixe o PDF (DANFE) e o XML e envie ao cliente.' };
@@ -591,28 +606,28 @@ async function lerNota(id: string): Promise<Nota> {
   return data;
 }
 
+// Dependências reais do núcleo (banco + storage + provedor)
+const deps: DepsNfe = {
+  lerNota,
+  async atualizarNota(id, upd, exigirStatus) {
+    let q = supabase.from('notas_fiscais').update(upd).eq('id', id);
+    if (exigirStatus) q = q.eq('status', exigirStatus);
+    const { data, error } = await q.select('id');
+    if (error) throw new Error('Não consegui gravar a nota: ' + error.message);
+    return (data || []).length > 0;
+  },
+  salvarArquivo,
+  async evento(nota_id, tipo, sucesso, mensagem, usuario, detalhe) {
+    const { error } = await supabase.from('nfe_eventos').insert({ nota_id, tipo, sucesso, mensagem, usuario_email: usuario, detalhe: detalhe ?? null });
+    if (error) throw new Error(error.message);
+  },
+  provedor: (nome) => provedorPara(nome),
+  agora: () => new Date(),
+};
+
 // Aplica o resultado da plataforma na linha da nota (+ guarda XML/PDF)
 async function aplicarResultado(nota: Nota, r: ResultadoEmissao, usuario: string) {
-  const pasta = `${nota.ambiente}/${String(nota.data_emissao || new Date().toISOString()).slice(0, 7)}`;
-  const upd: Record<string, unknown> = {
-    status: r.status, codigo_status: r.codigo_status ?? null, motivo: r.motivo ?? null,
-    updated_at: new Date().toISOString(),
-  };
-  if (r.chave) upd.chave = r.chave;
-  if (r.protocolo) upd.protocolo = r.protocolo;
-  if (r.data_autorizacao) upd.data_autorizacao = r.data_autorizacao;
-  if (r.provedor_ref) upd.provedor_ref = r.provedor_ref;
-  if (r.numero != null) upd.numero = r.numero;
-  if (r.serie != null) upd.serie = r.serie;
-  if (r.simulado != null) upd.simulado = r.simulado;
-  if (r.nova_chave_idempotencia) upd.idem_rodada = Number(nota.idem_rodada || 1) + 1;
-  const nomeBase = r.chave || `${nota.serie}-${r.numero ?? nota.numero ?? nota.id}`;
-  if (r.xml) { const c = `${pasta}/${nomeBase}-nfe.xml`; await salvarArquivo(c, r.xml, 'application/xml'); upd.xml_path = c; }
-  if (r.pdf) { const c = `${pasta}/${nomeBase}-danfe.pdf`; await salvarArquivo(c, r.pdf, 'application/pdf'); upd.pdf_path = c; }
-  const { error } = await supabase.from('notas_fiscais').update(upd).eq('id', nota.id);
-  if (error) throw new Error('Não consegui gravar o retorno da nota: ' + error.message);
-  await evento(nota.id, r.status, r.status === 'autorizada' ? true : r.status === 'processando' ? null : false,
-    `${r.codigo_status ? r.codigo_status + ' — ' : ''}${r.motivo || r.status}`, usuario);
+  await executarPlano(deps, nota, planoEmissao(nota, r, new Date()), usuario);
 }
 
 // ------------------------------------------------------------
@@ -634,44 +649,14 @@ async function emitir(pedido_id: string, usuario: string) {
   return { ok: resultado.status === 'autorizada' || resultado.status === 'processando', nota: await lerNota(nota.id) };
 }
 
+// Consulta: processando → acompanha a emissão; autorizada / cancelando / cancelada
+// (com documentação incompleta) → reconcilia com o provedor. Nunca emite nem pede cancelamento.
 async function consultar(nota_id: string, usuario: string) {
-  const nota = await lerNota(nota_id);
-  if (nota.status !== 'processando') return { ok: true, nota };
-  const r = await provedorPara(nota.provedor).consultar(nota);
-  if (r.status !== nota.status || r.chave !== nota.chave || r.motivo !== nota.motivo) await aplicarResultado(nota, r, usuario);
-  return { ok: true, nota: await lerNota(nota_id) };
+  return await consultarNota(deps, nota_id, usuario);
 }
 
 async function cancelar(nota_id: string, justificativa: string, usuario: string) {
-  const just = String(justificativa || '').trim().replace(/\s+/g, ' ');
-  if (just.length < 15 || just.length > 255) return { ok: false, erro: 'A justificativa precisa ter de 15 a 255 caracteres (regra da SEFAZ).' };
-  const nota = await lerNota(nota_id);
-  if (nota.status !== 'autorizada') return { ok: false, erro: `Só nota autorizada pode ser cancelada (esta está: ${nota.status}).` };
-  const horas = (Date.now() - new Date(nota.data_autorizacao || nota.data_emissao).getTime()) / 36e5;
-  if (horas > 24) {
-    return { ok: false, erro: `Passaram ${Math.floor(horas)}h da autorização. Em SP o cancelamento comum vale só até 24h — fale com o contador (pode ser preciso nota de devolução/estorno).` };
-  }
-  await supabase.from('notas_fiscais').update({ status: 'cancelando', updated_at: new Date().toISOString() }).eq('id', nota.id);
-  let r: ResultadoCancelamento;
-  try {
-    r = await provedorPara(nota.provedor).cancelar(nota, just);
-  } catch (e) {
-    r = { ok: false, status: 'autorizada', motivo: (e as Error).message };
-  }
-  const upd: Record<string, unknown> = { status: r.status, updated_at: new Date().toISOString() };
-  if (r.ok && r.status === 'cancelada') {
-    upd.cancelada_em = new Date().toISOString();
-    upd.motivo_cancelamento = just;
-    upd.protocolo_cancelamento = r.protocolo ?? null;
-    if (r.xml) {
-      const c = `${nota.ambiente}/${String(nota.data_emissao).slice(0, 7)}/${nota.chave}-cancelamento.xml`;
-      await salvarArquivo(c, r.xml, 'application/xml');
-      upd.xml_cancelamento_path = c;
-    }
-  }
-  await supabase.from('notas_fiscais').update(upd).eq('id', nota.id);
-  await evento(nota.id, 'cancelamento', r.ok, r.motivo || r.status, usuario, { justificativa: just });
-  return r.ok ? { ok: true, nota: await lerNota(nota.id) } : { ok: false, erro: r.motivo || 'Cancelamento não aceito.' };
+  return await cancelarNota(deps, nota_id, justificativa, usuario);
 }
 
 async function enviarEmail(nota_id: string, email: string | undefined, usuario: string) {
@@ -705,6 +690,9 @@ async function limparSimulacao(usuario: string) {
   await evento(null, 'simulacao', true, `Notas de simulação apagadas: ${n} (arquivos: ${arquivos}). Numeração de simulação voltou para 1.`, usuario);
   return { ok: true, notas: n, arquivos };
 }
+
+// Só para os testes locais (nfe.test.ts) — não muda o comportamento da função.
+export const __teste = { provedorSimulacao, provedorSysVelox };
 
 // ------------------------------------------------------------
 Deno.serve(async (req) => {

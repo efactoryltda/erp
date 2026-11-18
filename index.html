@@ -6987,7 +6987,7 @@ function queryNotasNfe(f, colunas){
 async function loadNotasFiscais(){
   if (!nfeConfig) return;
   const f = filtroNotasNfe();
-  const { data, error, count } = await queryNotasNfe(f, 'id, pedido_id, numero, serie, chave, status, codigo_status, motivo, data_emissao, data_autorizacao, destinatario_nome, destinatario_documento, destinatario_email, valor_total, xml_path, pdf_path, xml_cancelamento_path, ambiente, provedor, simulado, email_enviado_em, cancelada_em, motivo_cancelamento').range(0, 199);
+  const { data, error, count } = await queryNotasNfe(f, 'id, pedido_id, numero, serie, chave, status, codigo_status, motivo, data_emissao, data_autorizacao, destinatario_nome, destinatario_documento, destinatario_email, valor_total, xml_path, pdf_path, xml_cancelamento_path, ambiente, provedor, simulado, email_enviado_em, cancelada_em, motivo_cancelamento, protocolo_cancelamento').range(0, 199);
   const tb = document.getElementById('nfe-tbody');
   const vazio = document.getElementById('nfe-vazio');
   if (error) { tb.innerHTML = ''; vazio.style.display = 'block'; vazio.textContent = 'Indisponível: ' + error.message; return; }
@@ -7004,17 +7004,25 @@ async function loadNotasFiscais(){
       acoes.push(`<button type="button" class="cr-link-btn" onclick="abrirDanfeNfe('${n.id}')">DANFE</button>`);
       acoes.push(`<button type="button" class="cr-link-btn" onclick="baixarXmlNfe('${n.id}')">XML</button>`);
       if (n.provedor === 'simulacao') acoes.push(`<button type="button" class="cr-link-btn" onclick="enviarEmailNfe('${n.id}')">E-mail</button>`);
+      // consulta também reconcilia cancelamento feito fora do ERP (não emite nem cancela nada)
+      acoes.push(`<button type="button" class="cr-link-btn" onclick="consultarNfe('${n.id}')">Atualizar status</button>`);
       acoes.push(`<button type="button" class="cr-link-btn perigo" onclick="abrirCancelarNfe('${n.id}')">Cancelar</button>`);
     } else if (n.status === 'cancelada') {
       if (n.xml_path) acoes.push(`<button type="button" class="cr-link-btn" onclick="baixarXmlNfe('${n.id}')">XML</button>`);
       if (n.xml_cancelamento_path) acoes.push(`<button type="button" class="cr-link-btn" onclick="baixarXmlNfe('${n.id}', true)">XML cancel.</button>`);
+      if (pendenciasCancelamentoNfe(n).length) acoes.push(`<button type="button" class="cr-link-btn" onclick="consultarNfe('${n.id}')">Buscar documentação</button>`);
     } else if (n.status === 'rejeitada' || n.status === 'erro') {
       if (n.pedido_id) acoes.push(`<button type="button" class="cr-link-btn" onclick="abrirEmissaoNF('${n.pedido_id}')">Corrigir e tentar de novo</button>`);
     } else {
       acoes.push(`<button type="button" class="cr-link-btn" onclick="consultarNfe('${n.id}')">Atualizar status</button>`);
     }
-    const detalhe = n.status === 'cancelada' ? `Cancelada em ${fmtDataHora(n.cancelada_em)} — ${n.motivo_cancelamento || ''}`
-      : (n.codigo_status ? n.codigo_status + ' — ' : '') + (n.motivo || '');
+    const pendCanc = pendenciasCancelamentoNfe(n);
+    const detalhe = n.status === 'cancelada'
+      ? `Cancelada em ${n.cancelada_em ? fmtDataHora(n.cancelada_em) : '(data oficial pendente)'}${n.motivo_cancelamento ? ' — ' + n.motivo_cancelamento : ''}`
+        + (pendCanc.length ? ` · ⚠ Documentação incompleta: ${pendCanc.join('; ')}` : '')
+      : n.status === 'cancelando'
+        ? 'Cancelamento sem confirmação do provedor — clique em "Atualizar status" (o pedido NÃO é reenviado).'
+        : (n.codigo_status ? n.codigo_status + ' — ' : '') + (n.motivo || '');
     return `<tr>
       <td>${n.xml_path ? `<input type="checkbox" class="nfe-sel" value="${n.id}">` : ''}</td>
       <td><strong>${n.numero != null ? esc(n.numero) : '—'}</strong> / ${esc(n.serie)}${n.simulado ? ' <small class="muted">(sandbox)</small>' : ''}${n.chave ? `<br><small class="muted" title="${esc(n.chave)}">${esc(n.chave.slice(0, 8))}…${esc(n.chave.slice(-6))}</small>` : ''}</td>
@@ -7033,10 +7041,21 @@ function atualizarBotaoZipSelecionadas(){
   b.textContent = n ? `⬇ Baixar XML das ${n} selecionada${n > 1 ? 's' : ''} (.zip)` : '⬇ Baixar XML das selecionadas (.zip)';
 }
 
+// O que falta na documentação de uma nota cancelada (nunca preenchido com valores inventados)
+function pendenciasCancelamentoNfe(n){
+  if (n.status !== 'cancelada') return [];
+  const p = [];
+  if (!n.protocolo_cancelamento) p.push('protocolo do cancelamento');
+  if (!n.cancelada_em) p.push('data/hora oficial');
+  if (!n.xml_cancelamento_path) p.push('XML do evento');
+  return p;
+}
 async function consultarNfe(id){
   try {
     const r = await chamarNfe({ acao: 'consultar', nota_id: id });
     if (!r.ok) throw new Error(r.erro);
+    const avisos = [...(r.pendencias || []), ...(r.avisos || [])];
+    if (avisos.length) alert('Status atualizado. Pendências:\n• ' + avisos.join('\n• '));
   } catch (e) { alert('Não consegui atualizar: ' + e.message); }
   loadNotasFiscais(); loadNfePendentes();
 }
@@ -7056,13 +7075,16 @@ function abrirCancelarNfe(id){
   const n = nfeNotasCache.find(x => x.id === id);
   if (!n) return;
   nfeCancelarId = id;
-  const horas = (Date.now() - new Date(n.data_autorizacao || n.data_emissao).getTime()) / 36e5;
+  // sem data oficial de autorização não há prazo a mostrar (nunca usar a data de emissão no lugar)
+  const horas = n.data_autorizacao ? (Date.now() - new Date(n.data_autorizacao).getTime()) / 36e5 : null;
   document.getElementById('nfe-x-info').innerHTML = `NF-e nº <strong>${esc(n.numero)}</strong> (série ${esc(n.serie)}) — ${esc(n.destinatario_nome || '')} — ${fmtMoeda(n.valor_total)}<br>` +
-    `Autorizada há ${Math.floor(horas)}h. ${horas > 24 ? '<strong style="color:var(--danger)">Passou de 24h: em SP o cancelamento comum não é mais aceito — fale com o contador.</strong>' : 'Cancelamento permitido até 24h depois da autorização.'}`;
+    (horas == null
+      ? '<strong style="color:var(--danger)">Data/hora oficial da autorização não confirmada. Feche e clique em "Atualizar status" antes de cancelar.</strong>'
+      : `Autorizada há ${Math.floor(horas)}h. ${horas > 24 ? '<strong style="color:var(--danger)">Passou de 24h: em SP o cancelamento comum não é mais aceito — fale com o contador.</strong>' : 'Cancelamento permitido até 24h depois da autorização (o servidor confere a data no protocolo oficial antes de enviar).'}`);
   document.getElementById('nfe-x-just').value = '';
   document.getElementById('nfe-x-cont').textContent = '0 / 255';
   msgNfe('nfe-x-msg', '');
-  document.getElementById('nfe-x-confirmar').disabled = false;
+  document.getElementById('nfe-x-confirmar').disabled = horas == null;
   document.getElementById('nfe-modal-cancelar').style.display = 'flex';
 }
 async function confirmarCancelarNfe(){
@@ -7073,8 +7095,14 @@ async function confirmarCancelarNfe(){
   msgNfe('nfe-x-msg', 'Cancelando…');
   try {
     const r = await chamarNfe({ acao: 'cancelar', nota_id: nfeCancelarId, justificativa: just });
-    if (!r.ok) throw new Error(r.erro || 'Cancelamento não aceito.');
-    msgNfe('nfe-x-msg', '✅ Nota cancelada. Se a venda também foi desfeita, cancele o pedido na aba Vendas.', 'ok');
+    if (!r.ok && r.pendente) {
+      // sem confirmação: NÃO liberar novo envio — a recuperação é pela consulta
+      msgNfe('nfe-x-msg', '⚠ ' + esc(r.erro || 'Cancelamento sem confirmação.'), 'erro');
+    } else {
+      if (!r.ok) throw new Error(r.erro || 'Cancelamento não aceito.');
+      const pend = (r.pendencias || []).length ? '<br>⚠ Documentação incompleta: ' + esc(r.pendencias.join(' ')) + ' Use "Buscar documentação" depois.' : '';
+      msgNfe('nfe-x-msg', '✅ Nota cancelada. Se a venda também foi desfeita, cancele o pedido na aba Vendas.' + pend, 'ok');
+    }
   } catch (e) { msgNfe('nfe-x-msg', '❌ ' + esc(e.message), 'erro'); btn.disabled = false; }
   loadNotasFiscais(); loadNfePendentes(); loadPedidos();
 }
