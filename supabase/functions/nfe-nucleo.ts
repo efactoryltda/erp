@@ -362,7 +362,7 @@ export interface Provedor {
 
 // --- SysVelox: tradução do documento (GET /v1/notas/{id}) + XML (GET /v1/notas/{id}/xml) ---
 export function interpretarConsultaSysVelox(
-  doc: any, arquivos: { xml?: string; xmlErro?: string; pdf?: Uint8Array }, nota: Nota,
+  doc: any, arquivos: ArquivosConsulta, nota: Nota,
 ): ResultadoEmissao {
   const id = String(doc?.id || nota.provedor_ref || '');
   const st = String(doc?.status || '');
@@ -402,28 +402,129 @@ export function interpretarConsultaSysVelox(
       provedor_ref: id };
   }
   if (st === 'cancelled') {
-    // O GET não informa data nem protocolo do cancelamento (contrato documentado).
-    // O "protocolo" do GET NÃO é usado aqui: não está documentado se é o da
+    // O GET não informa data nem protocolo do cancelamento. O "protocolo" do GET
+    // de um documento cancelado NÃO é usado: não foi confirmado se é o da
     // autorização ou o do evento.
     const r: ResultadoEmissao = {
       status: 'cancelada', motivo: 'Cancelamento confirmado pelo provedor (SysVelox).', provedor_ref: id,
       chave: chaveRemota, numero: doc.numero ?? undefined, serie: doc.serie ?? undefined, simulado: !!doc.simulado,
-      cancelamento: {}, status_remoto: st,
+      status_remoto: st,
     };
     const chave = chaveRemota || nota.chave;
+    // GET /xml = sempre o XML AUTORIZADO original (suporte, 19/11/2026): só serve de
+    // evidência da autorização (data_autorizacao), nunca como evento de cancelamento.
     if (arquivos.xml !== undefined && chave) {
-      const ev = validarXmlEventoCancelamento(arquivos.xml, chave, { protocoloAutorizacao: nota.protocolo || null });
-      if (ev.ok) { r.cancelamento = { evidencia: ev.valor, xml: arquivos.xml }; }
-      else {
-        r.cancelamento = { falha_documento: ev.motivo };
-        const aut = validarXmlAutorizacao(arquivos.xml, chave);
-        if (aut.ok) r.autorizacao = aut.valor;   // serve para conferir a data da autorização, nunca como evento
-      }
-    } else r.cancelamento = { falha_documento: arquivos.xmlErro ? 'XML indisponível: ' + arquivos.xmlErro : 'XML do evento não consultado.' };
+      const aut = validarXmlAutorizacao(arquivos.xml, chave);
+      if (aut.ok) r.autorizacao = aut.valor;
+    }
+    // evento de cancelamento: vem da lista GET /v1/notas/{id}/eventos (ver buscarEventoCancelamento)
+    r.cancelamento = arquivos.evento ?? { falha_documento: arquivos.eventoErro ?? 'Eventos do documento não consultados.' };
     return r;
   }
   if (st === 'processando' || st === 'processing') return { status: 'processando', motivo: 'Processando na SysVelox…', provedor_ref: id };
   return { status: 'indeterminado', motivo: `Status desconhecido do provedor: "${st || 'vazio'}" — nada foi alterado.`, status_remoto: st, provedor_ref: id };
+}
+
+// ------------------------------------------------------------
+// Eventos do documento na SysVelox (cancelamento)
+//   • GET /v1/notas/{id}/eventos — lista; cada item tem "xml_url" (doc pública, seção 14).
+//   • O restante do schema da lista NÃO é público: este código não depende de nenhum
+//     outro nome de campo (nem do id do evento, nem do tipo, nem de datas) — por isso
+//     a rota /eventos/{evento_id}/xml não é montada por inferência.
+//   • O evento é escolhido pelo CONTEÚDO: baixa o XML de cada item e aceita o primeiro
+//     que passar em validarXmlEventoCancelamento (tpEvento 110111, chave, cStat 135/155,
+//     nProt 15 dígitos). Um valor "tipo" na lista só muda a ORDEM das tentativas.
+//   • O protocolo do cancelamento só existe no XML do evento (retEvento/infEvento/nProt).
+//     Segundo o suporte (19/11/2026), o "protocol" do webhook nfe.cancelled é o da
+//     AUTORIZAÇÃO — não serve como protocolo do cancelamento.
+// ------------------------------------------------------------
+export const SV_ORIGEM = 'https://api.sysvelox.com';
+export type ArquivosConsulta = { xml?: string; xmlErro?: string; pdf?: Uint8Array; evento?: DadosCancelamento; eventoErro?: string };
+export type UrlEvento =
+  | { ok: true; url: URL }
+  | { ok: false; tipo: 'recusada' | 'host_nao_verificado'; motivo: string };
+
+function ehHostInterno(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  if (h.startsWith('[') || h.includes(':')) return true;                         // IPv6 literal
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;                            // IPv4 literal (qualquer um)
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (!h.includes('.')) return true;                                              // nome sem domínio (rede interna)
+  return false;
+}
+
+// Valida um xml_url vindo da resposta da API. Só a ORIGEM EXATA https://api.sysvelox.com
+// (https, porta implícita 443, sem usuário/senha) pode ser baixada — e só ela recebe a chave.
+export function validarUrlXmlEvento(valor: unknown): UrlEvento {
+  if (typeof valor !== 'string' || !valor.trim()) return { ok: false, tipo: 'recusada', motivo: 'xml_url vazio ou não é texto.' };
+  const bruto = valor.trim();
+  let u: URL;
+  try {
+    // caminho relativo ("/v1/…") resolve na própria origem da API; qualquer outra forma precisa ser absoluta
+    u = bruto.startsWith('/') && !bruto.startsWith('//') && !bruto.startsWith('/\\') ? new URL(bruto, SV_ORIGEM) : new URL(bruto);
+  } catch { return { ok: false, tipo: 'recusada', motivo: 'xml_url não é uma URL válida.' }; }
+  if (u.protocol !== 'https:') return { ok: false, tipo: 'recusada', motivo: `xml_url com esquema não permitido (${u.protocol.replace(':', '')}).` };
+  if (u.username || u.password) return { ok: false, tipo: 'recusada', motivo: 'xml_url com usuário/senha na URL.' };
+  if (ehHostInterno(u.hostname)) return { ok: false, tipo: 'recusada', motivo: 'xml_url aponta para IP, localhost ou rede interna.' };
+  if (u.port !== '') return { ok: false, tipo: 'recusada', motivo: `xml_url com porta não permitida (${u.port}).` };
+  if (u.origin !== SV_ORIGEM) {
+    // sem allowlist verificada de storage: nada é baixado fora da origem exata (só o host vai para a mensagem — URL assinada pode ter token)
+    return { ok: false, tipo: 'host_nao_verificado', motivo: `XML do evento aponta para host não verificado (${u.hostname}) — não baixado.` };
+  }
+  return { ok: true, url: u };
+}
+
+// Descreve o formato encontrado (só nomes de campos e tipos, nunca valores) — para reportar.
+export function formatoResposta(v: unknown): string {
+  const tipo = (x: unknown) => Array.isArray(x) ? 'lista' : x === null ? 'null' : typeof x;
+  if (Array.isArray(v)) {
+    const obj = v.find((x) => x && typeof x === 'object' && !Array.isArray(x)) as Record<string, unknown> | undefined;
+    return `lista com ${v.length} item(ns)` + (obj ? `; campos do item: ${Object.keys(obj).map((k) => `${k}:${tipo(obj[k])}`).join(', ')}` : '');
+  }
+  if (v && typeof v === 'object') return 'objeto com campos: ' + Object.entries(v as Record<string, unknown>).map(([k, x]) => `${k}:${tipo(x)}`).join(', ');
+  return tipo(v);
+}
+
+// Itens da lista sem depender do nome do "envelope": lista na raiz, objeto com xml_url,
+// ou listas de objetos dentro do objeto da raiz.
+function itensDaLista(resp: unknown): Record<string, unknown>[] {
+  const ehObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (Array.isArray(resp)) return resp.filter(ehObj);
+  if (!ehObj(resp)) return [];
+  if ('xml_url' in resp) return [resp];
+  return Object.values(resp).filter(Array.isArray).flat().filter(ehObj);
+}
+
+const MAX_EVENTOS_TENTADOS = 10;
+
+export async function buscarEventoCancelamento(
+  listaResposta: unknown, baixar: (url: URL) => Promise<string>, chave: string, protocoloAutorizacao: string | null,
+): Promise<DadosCancelamento> {
+  const itens = itensDaLista(listaResposta);
+  if (!itens.length) return { falha_documento: `Lista de eventos sem itens (formato recebido: ${formatoResposta(listaResposta)}).` };
+  // prioridade só de ORDEM: item com algum texto igual a 110111 ou contendo "cancel" vem antes (não é prova)
+  const pareceCancel = (it: Record<string, unknown>) =>
+    Object.entries(it).some(([k, v]) => k !== 'xml_url' && typeof v === 'string' && (v.trim() === '110111' || /cancel/i.test(v)));
+  const ordem = itens.map((it, i) => ({ it, i, p: pareceCancel(it) ? 0 : 1 })).sort((a, b) => a.p - b.p || a.i - b.i);
+  const notas: string[] = [];
+  let semUrl = 0;
+  for (const { it } of ordem.slice(0, MAX_EVENTOS_TENTADOS)) {
+    if (!('xml_url' in it) || it.xml_url == null || it.xml_url === '') { semUrl++; continue; }
+    const vu = validarUrlXmlEvento(it.xml_url);
+    if (!vu.ok) { notas.push(vu.motivo); continue; }
+    let xml: string;
+    try { xml = await baixar(vu.url); }
+    catch (e) { notas.push('Falha ao baixar XML do evento: ' + (e as Error).message); continue; }
+    const v = validarXmlEventoCancelamento(xml, chave, { protocoloAutorizacao });
+    if (v.ok) return { evidencia: v.valor, xml };
+    notas.push('XML recusado: ' + v.motivo);
+  }
+  if (semUrl === itens.length) {
+    return { falha_documento: `A lista de eventos não traz xml_url (formato recebido: ${formatoResposta(listaResposta)}). Evento não baixado.` };
+  }
+  if (semUrl) notas.push(`${semUrl} item(ns) sem xml_url`);
+  if (itens.length > MAX_EVENTOS_TENTADOS) notas.push(`só os ${MAX_EVENTOS_TENTADOS} primeiros de ${itens.length} itens foram tentados`);
+  return { falha_documento: 'Nenhum evento de cancelamento válido na lista de eventos — ' + [...new Set(notas)].join('; ') + '.' };
 }
 
 // Erro HTTP do POST /cancelamento → o pedido certamente NÃO valeu (recusado) ou pode ter valido (pendente)?
@@ -435,16 +536,14 @@ export function classificarErroCancelamento(http: number, codigo: string): 'recu
 }
 
 export function interpretarCancelamentoSysVelox(
-  corpo: any, arquivos: { xml?: string; xmlErro?: string }, nota: Nota,
+  corpo: any, arquivos: { evento?: DadosCancelamento; eventoErro?: string }, nota: Nota,
 ): ResultadoCancelamento {
   if (corpo?.status !== 'cancelled') {
     return { desfecho: 'pendente', motivo: 'A SysVelox respondeu sem confirmar o cancelamento (status "' + String(corpo?.status ?? 'vazio') + '").' };
   }
   const dados: DadosCancelamento = { data_provedor: parseDataHoraFiscal(corpo?.cancelado_em) };
-  if (arquivos.xml !== undefined) {
-    const ev = validarXmlEventoCancelamento(arquivos.xml, nota.chave, { protocoloAutorizacao: nota.protocolo || null });
-    if (ev.ok) { dados.evidencia = ev.valor; dados.xml = arquivos.xml; } else dados.falha_documento = ev.motivo;
-  } else dados.falha_documento = arquivos.xmlErro ? 'XML indisponível: ' + arquivos.xmlErro : 'XML do evento não consultado.';
+  if (arquivos.evento?.evidencia && arquivos.evento.xml) { dados.evidencia = arquivos.evento.evidencia; dados.xml = arquivos.evento.xml; }
+  else dados.falha_documento = arquivos.evento?.falha_documento ?? arquivos.eventoErro ?? 'Eventos do documento não consultados.';
   return { desfecho: 'confirmado', motivo: 'Cancelamento registrado na SEFAZ' + (nota.simulado ? ' (sandbox, simulado)' : ''), cancelamento: dados };
 }
 

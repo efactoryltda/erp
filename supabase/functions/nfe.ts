@@ -29,7 +29,8 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 // Núcleo do fluxo de consulta/cancelamento (enviar JUNTO no deploy, mesmo diretório)
 import {
   type Nota, type ResultadoEmissao, type ResultadoCancelamento, type Provedor, type DepsNfe,
-  interpretarConsultaSysVelox, interpretarCancelamentoSysVelox, classificarErroCancelamento,
+  interpretarConsultaSysVelox, interpretarCancelamentoSysVelox, classificarErroCancelamento, buscarEventoCancelamento,
+  type ArquivosConsulta, type DadosCancelamento,
   validarXmlAutorizacao, validarXmlEventoCancelamento, parseDataHoraFiscal,
   planoEmissao, executarPlano, consultarNota, cancelarNota,
 } from './nfe-nucleo.ts';
@@ -227,6 +228,13 @@ const provedorSimulacao: Provedor = {
 // PROVEDOR: SYSVELOX — https://api.sysvelox.com (referência: llms-full.txt)
 // ------------------------------------------------------------
 const SV_BASE = 'https://api.sysvelox.com';
+// Contrato de cancelamento/eventos (suporte SysVelox, 19/11/2026 + doc pública seção 14):
+//   • GET /v1/notas/{id}/xml devolve SEMPRE o XML autorizado original (não muda após cancelar).
+//   • O XML do evento de cancelamento (procEventoNFe) vem de GET /v1/notas/{id}/eventos;
+//     cada item da lista tem "xml_url" (único campo da lista documentado publicamente).
+//   • O "protocol" do WEBHOOK nfe.cancelled é o protocolo de AUTORIZAÇÃO; o protocolo do
+//     cancelamento só existe no XML do evento (retEvento/infEvento/nProt).
+//   • Não confirmado: o que o "protocolo" do GET /v1/notas/{id} carrega quando cancelada.
 class ErroSysVelox extends Error {
   constructor(public http: number, public codigo: string, mensagem: string, public campo?: string) { super(mensagem); }
 }
@@ -427,7 +435,7 @@ async function svDefinirSerie(usuario: string) {
 async function svResultado(id: string, nota: Nota, opcoes: { xml?: boolean; pdf?: boolean; estrito?: boolean } = {}): Promise<ResultadoEmissao> {
   const doc = await svJson(`/v1/notas/${encodeURIComponent(id)}`);
   const st = String(doc?.status || '');
-  const arquivos: { xml?: string; xmlErro?: string; pdf?: Uint8Array } = {};
+  const arquivos: ArquivosConsulta = {};
   if (opcoes.xml && (st === 'authorized' || st === 'cancelled')) {
     try { arquivos.xml = await (await svFetch(`/v1/notas/${encodeURIComponent(id)}/xml`, { aceitar: 'application/xml' })).text(); }
     catch (e) {
@@ -439,7 +447,32 @@ async function svResultado(id: string, nota: Nota, opcoes: { xml?: boolean; pdf?
     try { arquivos.pdf = new Uint8Array(await (await svFetch(`/v1/notas/${encodeURIComponent(id)}/danfe?tipo=a4`, { aceitar: 'application/pdf' })).arrayBuffer()); }
     catch (e) { if (opcoes.estrito) throw e; }
   }
+  if (opcoes.xml && st === 'cancelled') {
+    Object.assign(arquivos, await svEventoCancelamento(id, String(doc?.chave_acesso || nota.chave || ''), nota.protocolo || null, arquivos.xml));
+  }
   return interpretarConsultaSysVelox(doc, arquivos, nota);
+}
+
+// Busca o XML do evento de cancelamento pela lista de eventos do documento.
+// Sem redirect (3xx = falha); a chave só sai para a origem exata (validada em nfe-nucleo.ts).
+async function svEventoCancelamento(id: string, chave: string, protocoloAut: string | null, xmlAutorizado?: string):
+  Promise<{ evento?: DadosCancelamento; eventoErro?: string }> {
+  if (!chave) return { eventoErro: 'Nota sem chave de acesso — evento não buscado.' };
+  if (!protocoloAut && xmlAutorizado) {
+    const a = validarXmlAutorizacao(xmlAutorizado, chave);
+    if (a.ok) protocoloAut = a.valor.protocolo;
+  }
+  const msgErro = (e: unknown) => e instanceof ErroSysVelox
+    ? (e.http >= 300 && e.http < 400 ? `redirecionamento (HTTP ${e.http}) não seguido` : `${e.codigo}: ${e.message}`)
+    : (e as Error).message;
+  let lista: unknown;
+  try { lista = await svJson(`/v1/notas/${encodeURIComponent(id)}/eventos`, { redirect: 'manual' }); }
+  catch (e) { return { eventoErro: 'Lista de eventos indisponível: ' + msgErro(e) }; }
+  const baixar = async (u: URL) => {
+    try { return await (await svFetch(u.pathname + u.search, { aceitar: 'application/xml', redirect: 'manual' })).text(); }
+    catch (e) { throw new Error(msgErro(e)); }
+  };
+  return { evento: await buscarEventoCancelamento(lista, baixar, chave, protocoloAut) };
 }
 
 // Consulta a cada 2 s até sair de "processando" (limite ~40 s nesta chamada)
@@ -517,13 +550,10 @@ const provedorSysVelox: Provedor = {
       return { desfecho: classificarErroCancelamento(e.http, e.codigo), codigo: e.codigo,
         motivo: e.message + (e.campo ? ` (campo: ${e.campo})` : '') };
     }
-    const arquivos: { xml?: string; xmlErro?: string } = {};
-    if (corpo?.status === 'cancelled') {
-      // Não há endpoint documentado para o XML do evento; o GET /xml só é aceito se o
-      // conteúdo for um procEventoNFe válido desta chave (validado em nfe-nucleo.ts).
-      try { arquivos.xml = await (await svFetch(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/xml`, { aceitar: 'application/xml' })).text(); }
-      catch (e) { arquivos.xmlErro = e instanceof ErroSysVelox ? `${e.codigo}: ${e.message}` : (e as Error).message; }
-    }
+    // cancelamento pela API é síncrono: confirmado no POST → busca o XML do evento na lista de eventos
+    const arquivos = corpo?.status === 'cancelled'
+      ? await svEventoCancelamento(nota.provedor_ref, String(nota.chave || ''), nota.protocolo || null)
+      : {};
     return interpretarCancelamentoSysVelox(corpo, arquivos, nota);
   },
   async enviarEmail() {

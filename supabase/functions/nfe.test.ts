@@ -15,7 +15,7 @@ import {
   type DepsNfe, type Nota, type Provedor,
   parseXmlSeguro, parseDataHoraFiscal, validarXmlAutorizacao, validarXmlEventoCancelamento,
   avaliarDataAutorizacao, prazoCancelamento, consultarNota, cancelarNota, executarPlano, planoEmissao,
-  interpretarConsultaSysVelox,
+  interpretarConsultaSysVelox, validarUrlXmlEvento, buscarEventoCancelamento,
 } from './nfe-nucleo.ts';
 
 // ---------- ambiente falso + import da Edge Function sem subir servidor ----------
@@ -26,38 +26,68 @@ Deno.env.set('SYSVELOX_COMPANY_ID', '00000000-0000-0000-0000-000000000000');
 Object.defineProperty(Deno, 'serve', { value: () => ({}), configurable: true, writable: true });
 
 // ---------- mock da SysVelox ----------
-type Rota = { status: number; json?: unknown; text?: string; erroRede?: boolean };
+// • GET /v1/notas/{id}            → sv.doc
+// • GET /v1/notas/{id}/xml        → sv.xml (XML AUTORIZADO; não muda depois do cancelamento)
+// • GET /v1/notas/{id}/eventos    → sv.eventos (lista com xml_url)
+// • qualquer caminho em sv.rotas  → resposta daquele caminho (ex.: XML de um evento)
+// • redirect: se o código NÃO pedir redirect 'manual', o mock segue o Location como um
+//   cliente ingênuo (e registra os headers) — assim um "seguir redirect" seria detectado.
+// • Toda requisição é registrada com host e Authorization; fora de api.sysvelox.com a rede é bloqueada.
+type Rota = { status: number; json?: unknown; text?: string; erroRede?: boolean; location?: string };
+type Req = { metodo: string; url: string; host: string; auth: string | null; redirect: string };
+const SV = 'https://api.sysvelox.com';
 const sv = {
   doc: {} as Record<string, unknown> | null,
   xml: null as Rota | null,
   pdf: { status: 200, text: '%PDF-1.4 teste' } as Rota,
   cancel: null as Rota | null,
+  eventos: null as Rota | null,
+  rotas: {} as Record<string, Rota>,
   docErroRede: false,
   chamadas: [] as string[],
+  reqs: [] as Req[],
 };
 function resetSv() {
-  sv.doc = null; sv.xml = null; sv.cancel = null; sv.docErroRede = false; sv.chamadas = [];
+  sv.doc = null; sv.xml = null; sv.cancel = null; sv.eventos = null; sv.rotas = {}; sv.docErroRede = false;
+  sv.chamadas = []; sv.reqs = [];
   sv.pdf = { status: 200, text: '%PDF-1.4 teste' };
 }
 const resp = (r: Rota) => {
   if (r.erroRede) throw new TypeError('network down (mock)');
-  return new Response(r.text ?? JSON.stringify(r.json ?? {}), { status: r.status });
+  const h = new Headers(); if (r.location) h.set('Location', r.location);
+  return new Response(r.text ?? JSON.stringify(r.json ?? {}), { status: r.status, headers: h });
 };
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+const URL_EVENTO = `${SV}/v1/notas/nf_1/eventos/ev_canc/xml`;      // caminho só do MOCK; o código não o monta
+// lista de eventos com um item de cancelamento cujo xml_url aponta para a origem da API
+function comEvento(xml = xmlEvento(), extra: Record<string, unknown>[] = []) {
+  sv.eventos = { status: 200, json: [...extra, { xml_url: URL_EVENTO }] };
+  sv.rotas['/v1/notas/nf_1/eventos/ev_canc/xml'] = { status: 200, text: xml };
+}
+async function mockFetch(input: RequestInfo | URL, init?: RequestInit, saltos = 0): Promise<Response> {
   const url = String(input instanceof Request ? input.url : input);
   const metodo = (init?.method || 'GET').toUpperCase();
-  sv.chamadas.push(`${metodo} ${url.replace('https://api.sysvelox.com', '')}`);
-  if (!url.startsWith('https://api.sysvelox.com/')) throw new Error('REDE BLOQUEADA NO TESTE: ' + url);
-  const path = url.replace('https://api.sysvelox.com', '');
-  if (metodo === 'POST' && path.endsWith('/cancelamento')) return resp(sv.cancel ?? { status: 500, json: {} });
-  if (path.endsWith('/xml')) return resp(sv.xml ?? { status: 404, json: { error: { code: 'XML_NOT_AVAILABLE', message: 'XML indisponível' } } });
-  if (path.includes('/danfe')) return resp(sv.pdf);
-  if (metodo === 'GET' && /^\/v1\/notas\/[^/]+$/.test(path)) {
+  const h = new Headers(init?.headers);
+  let host = '?'; try { host = new URL(url).host; } catch { /* */ }
+  sv.reqs.push({ metodo, url, host, auth: h.get('Authorization'), redirect: init?.redirect ?? 'follow' });
+  sv.chamadas.push(`${metodo} ${url.replace(SV, '')}`);
+  if (!url.startsWith(SV + '/')) throw new Error('REDE BLOQUEADA NO TESTE: ' + url);
+  const path = url.replace(SV, '');
+  let r: Rota;
+  if (sv.rotas[path]) r = sv.rotas[path];
+  else if (metodo === 'POST' && path.endsWith('/cancelamento')) r = sv.cancel ?? { status: 500, json: {} };
+  else if (/^\/v1\/notas\/[^/]+\/eventos$/.test(path)) r = sv.eventos ?? { status: 404, json: { error: { code: 'NOT_FOUND', message: 'sem eventos' } } };
+  else if (/^\/v1\/notas\/[^/]+\/xml$/.test(path)) r = sv.xml ?? { status: 404, json: { error: { code: 'XML_NOT_AVAILABLE', message: 'XML indisponível' } } };
+  else if (path.includes('/danfe')) r = sv.pdf;
+  else if (metodo === 'GET' && /^\/v1\/notas\/[^/]+$/.test(path)) {
     if (sv.docErroRede) throw new TypeError('network down (mock)');
-    return resp({ status: 200, json: sv.doc });
+    r = { status: 200, json: sv.doc };
+  } else r = { status: 404, json: { error: { code: 'NOT_FOUND', message: 'rota não mockada' } } };
+  if (r.status >= 300 && r.status < 400 && r.location && (init?.redirect ?? 'follow') !== 'manual' && saltos < 3) {
+    return mockFetch(new URL(r.location, url).toString(), init, saltos + 1);   // cliente ingênuo: reenviaria os headers
   }
-  return resp({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'rota não mockada' } } });
-}) as typeof fetch;
+  return resp(r);
+}
+globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => mockFetch(input, init)) as typeof fetch;
 
 const { __teste } = await import('./nfe.ts');
 const { provedorSimulacao, provedorSysVelox } = __teste;
@@ -137,7 +167,8 @@ const COLUNAS_NOTA = new Set(['status', 'codigo_status', 'motivo', 'updated_at',
 Deno.test('A: autorizada + provedor cancelled + evento válido → cancelada com protocolo/data oficiais; repetir não duplica', async () => {
   resetSv();
   sv.doc = docSv('cancelled');
-  sv.xml = { status: 200, text: xmlEvento() };
+  sv.xml = { status: 200, text: xmlAut() };          // /xml = autorização original
+  comEvento();
   const b = banco(notaSv());
   const r = await consultarNota(b.deps, 'n1', 'teste');
   assert(r.ok);
@@ -164,7 +195,8 @@ Deno.test('A: autorizada + provedor cancelled + evento válido → cancelada com
 Deno.test('A: documentação incompleta é completada numa consulta posterior, sem duplicar nem sobrescrever', async () => {
   resetSv();
   sv.doc = docSv('cancelled');
-  sv.xml = { status: 404, json: { error: { code: 'XML_NOT_AVAILABLE', message: 'indisponível' } } };
+  sv.xml = { status: 200, text: xmlAut() };
+  sv.eventos = { status: 200, json: [] };            // evento ainda indisponível
   const b = banco(notaSv());
   const r1 = await consultarNota(b.deps, 'n1', 't');
   assertEquals(b.nota().status, 'cancelada');
@@ -175,8 +207,8 @@ Deno.test('A: documentação incompleta é completada numa consulta posterior, s
   // repetir com o mesmo cenário: não grava nem cria evento novo
   await consultarNota(b.deps, 'n1', 't');
   assertEquals(b.eventos.length, 1);
-  // agora o XML do evento aparece
-  sv.xml = { status: 200, text: xmlEvento() };
+  // agora o XML do evento aparece na lista
+  comEvento();
   await consultarNota(b.deps, 'n1', 't');
   assertEquals(b.nota().protocolo_cancelamento, PROT_CANC);
   assertEquals(b.nota().cancelada_em, '2026-11-17T13:20:00.000Z');
@@ -184,7 +216,7 @@ Deno.test('A: documentação incompleta é completada numa consulta posterior, s
   // um XML diferente depois não sobrescreve o documento válido já arquivado
   const caminho = b.nota().xml_cancelamento_path;
   const conteudo = b.arquivos.get(caminho);
-  sv.xml = { status: 200, text: xmlEvento({ prot: '135260000000888' }) };
+  comEvento(xmlEvento({ prot: '135260000000888' }));
   b.notas.set('n1', { ...b.nota(), protocolo_cancelamento: PROT_CANC });
   await consultarNota(b.deps, 'n1', 't');                                // completa → nem consulta
   assertEquals(b.arquivos.get(caminho), conteudo);
@@ -219,7 +251,7 @@ for (const [nome, prep] of [
 
 Deno.test('B: processando + provedor cancelled → cancelada (sem reemitir)', async () => {
   resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento() };
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento();
   const b = banco(notaSv({ status: 'processando', chave: null, protocolo: null, data_autorizacao: null, xml_path: null, pdf_path: null }));
   await consultarNota(b.deps, 'n1', 't');
   assertEquals(b.nota().status, 'cancelada');
@@ -249,10 +281,7 @@ Deno.test('B: cancelamento efetivado no provedor + falha ao gravar no ERP → re
   sv.cancel = { status: 200, json: { id: 'nf_1', status: 'cancelled', cancelado_em: '2026-11-17T10:20:01-03:00' } };
   const b = banco(notaSv());
   b.falhas.updateQuando = (u) => u.status === 'cancelada';
-  // o GET /xml depois do cancelamento devolve o evento
-  const xmlOriginal = sv.xml;
-  let chamadasXml = 0;
-  sv.xml = { status: 200, get text() { chamadasXml++; return chamadasXml === 1 ? xmlAut() : xmlEvento(); } } as unknown as Rota;
+  comEvento();                                       // o evento está na lista de eventos
   const r = await cancelarNota(b.deps, 'n1', 'Cliente desistiu da compra antes', 't');
   assertEquals(r.ok, false);
   assert((r as any).pendente);
@@ -261,12 +290,11 @@ Deno.test('B: cancelamento efetivado no provedor + falha ao gravar no ERP → re
   assertEquals(posts(), 1);
   // recuperação
   b.falhas.updateQuando = undefined;
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento() };
+  sv.doc = docSv('cancelled');
   await consultarNota(b.deps, 'n1', 't');
   assertEquals(b.nota().status, 'cancelada');
   assertEquals(b.nota().protocolo_cancelamento, PROT_CANC);
   assertEquals(posts(), 1);                                    // nenhum novo POST de cancelamento
-  void xmlOriginal;
 });
 
 Deno.test('B: POST de cancelamento 502 (transmissão) / 409 / rede → fica cancelando, sem reenvio', async () => {
@@ -308,8 +336,8 @@ Deno.test('C: ERP cancela → protocolo de autorização intacto, de cancelament
   resetSv();
   sv.doc = docSv('authorized');
   sv.cancel = { status: 200, json: { id: 'nf_1', status: 'cancelled', cancelado_em: '2026-11-17T10:20:07-03:00' } };
-  let n = 0;
-  sv.xml = { status: 200, get text() { n++; return n === 1 ? xmlAut() : xmlEvento(); } } as unknown as Rota;
+  sv.xml = { status: 200, text: xmlAut() };
+  comEvento();
   const b = banco(notaSv());
   const r = await cancelarNota(b.deps, 'n1', '  Cliente   desistiu da compra antes ', 't');
   assert(r.ok, JSON.stringify(r));
@@ -331,7 +359,8 @@ Deno.test('C: provedor confirma sem documento → pendência explícita, nada in
   resetSv();
   sv.doc = docSv('authorized');
   sv.cancel = { status: 200, json: { id: 'nf_1', status: 'cancelled', cancelado_em: '2026-11-17T10:20:07-03:00' } };
-  sv.xml = { status: 200, text: xmlAut() };                     // /xml continua devolvendo a AUTORIZAÇÃO
+  sv.xml = { status: 200, text: xmlAut() };
+  sv.eventos = { status: 200, json: [] };                       // lista sem o evento → pendência
   const b = banco(notaSv());
   const r = await cancelarNota(b.deps, 'n1', 'Cliente desistiu da compra antes', 't');
   assert(r.ok);
@@ -341,7 +370,7 @@ Deno.test('C: provedor confirma sem documento → pendência explícita, nada in
   assertEquals(nt.xml_cancelamento_path, null);
   assertEquals(nt.cancelada_em, '2026-11-17T13:20:07.000Z');    // data informada pelo provedor (documentada), sinalizada
   const pend = (r as any).pendencias as string[];
-  assert(pend.some((p) => p.includes('AUTORIZAÇÃO')));
+  assert(pend.some((p) => p.includes('Lista de eventos sem itens')));
   assert(pend.some((p) => p.includes('Protocolo do cancelamento')));
   assert(pend.some((p) => p.includes('informada pelo provedor')));
   // sem cancelado_em e sem XML → cancelada_em fica vazia
@@ -349,8 +378,7 @@ Deno.test('C: provedor confirma sem documento → pendência explícita, nada in
   sv.doc = docSv('authorized'); sv.cancel = { status: 200, json: { id: 'nf_1', status: 'cancelled' } };
   sv.xml = { status: 200, text: xmlAut() };
   const b2 = banco(notaSv());
-  let k = 0;
-  sv.xml = { status: 200, get text() { k++; return k === 1 ? xmlAut() : 'lixo'; } } as unknown as Rota;
+  comEvento('lixo');                                            // evento com conteúdo inválido
   const r2 = await cancelarNota(b2.deps, 'n1', 'Cliente desistiu da compra antes', 't');
   assert(r2.ok);
   assertEquals(b2.nota().cancelada_em, null);
@@ -359,7 +387,7 @@ Deno.test('C: provedor confirma sem documento → pendência explícita, nada in
 
 Deno.test('C: data do evento no futuro (relógio incoerente) não é gravada', async () => {
   resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento({ dh: '2026-11-17T11:00:00-03:00' }) };
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEvento({ dh: '2026-11-17T11:00:00-03:00' }));
   const b = banco(notaSv(), '2026-11-17T13:30:00.000Z');          // evento às 14:00Z, agora 13:30Z
   const r = await consultarNota(b.deps, 'n1', 't');
   assertEquals(b.nota().status, 'cancelada');
@@ -410,7 +438,7 @@ Deno.test('D: parser recusa DTD/entidades e não resolve nada externo', () => {
 Deno.test('D: no fluxo, HTML/XML errado não é arquivado como evento e o XML autorizado fica intacto', async () => {
   for (const xml of [HTML_ERRO, xmlAut(), xmlEvento({ cStat: '573' }), XXE, xmlEvento({ chave: CHAVE_OUTRA })]) {
     resetSv();
-    sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xml };
+    sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xml);
     const b = banco(notaSv());
     await consultarNota(b.deps, 'n1', 't');
     assertEquals(b.nota().status, 'cancelada');               // o status fiscal vem do provedor
@@ -536,7 +564,7 @@ Deno.test('E: avaliarDataAutorizacao', () => {
 // ============================================================
 Deno.test('F: falha ao salvar XML do evento → status fiscal gravado, documento pendente e recuperável', async () => {
   resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento() };
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento();
   const b = banco(notaSv());
   b.falhas.arquivo = true;
   const r = await consultarNota(b.deps, 'n1', 't');
@@ -565,7 +593,7 @@ Deno.test('F: falha ao marcar "cancelando" → nada é enviado ao provedor', asy
 
 Deno.test('F: falha ao registrar evento não desfaz o estado fiscal confirmado', async () => {
   resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento() };
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento();
   const b = banco(notaSv());
   b.falhas.evento = true;
   const r = await consultarNota(b.deps, 'n1', 't');
@@ -576,7 +604,7 @@ Deno.test('F: falha ao registrar evento não desfaz o estado fiscal confirmado',
 
 Deno.test('F: falha ao persistir a reconciliação → nada parcial, nova consulta conclui', async () => {
   resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento() };
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento();
   const b = banco(notaSv());
   b.falhas.updateQuando = () => true;
   const r = await consultarNota(b.deps, 'n1', 't');
@@ -633,11 +661,12 @@ Deno.test('G: trava de chave de produção continua — cancelar com sk_live nã
 
 Deno.test('G: núcleo só grava colunas de notas_fiscais (nada de estoque/pedido/financeiro)', async () => {
   resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlEvento() };
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento();
   const b = banco(notaSv({ data_autorizacao: '2026-11-17T12:50:00Z' }));
   await consultarNota(b.deps, 'n1', 't');
   for (const u of b.updates) for (const k of Object.keys(u)) assert(COLUNAS_NOTA.has(k), k);
   assert(sv.chamadas.every((c) => c.startsWith('GET /v1/notas/')), sv.chamadas.join(','));
+  assert(!sv.chamadas.some((c) => c.startsWith('POST')));
 });
 
 Deno.test('G: tradução de status da SysVelox sem regressão (authorized/rejected/error/processando)', () => {
@@ -650,4 +679,224 @@ Deno.test('G: tradução de status da SysVelox sem regressão (authorized/reject
   assertEquals(a.data_autorizacao, AUT_ISO);
   assertEquals(interpretarConsultaSysVelox(docSv('authorized'), {}, nota).data_autorizacao, undefined); // nunca "agora"
   assertEquals(interpretarConsultaSysVelox(docSv('authorized', { chave_acesso: CHAVE_OUTRA }), {}, notaSv()).status, 'indeterminado');
+});
+
+// ============================================================
+// Lote 15 (evento) — XML do evento pela lista GET /v1/notas/{id}/eventos
+// ============================================================
+const sóOrigemApi = () => {
+  for (const r of sv.reqs) {
+    assertEquals(r.host, 'api.sysvelox.com', 'requisição fora da origem: ' + r.url);
+    assert(r.auth === null || r.url.startsWith(SV + '/'), 'Authorization fora da origem');
+  }
+};
+
+Deno.test('Evento: cancelamento confirmado → lista eventos → baixa XML do evento → valida → grava protocolo/data e arquiva', async () => {
+  resetSv();
+  sv.doc = docSv('authorized'); sv.xml = { status: 200, text: xmlAut() };
+  sv.cancel = { status: 200, json: { id: 'nf_1', status: 'cancelled', cancelado_em: '2026-11-17T10:20:07-03:00' } };
+  comEvento();
+  const b = banco(notaSv());
+  const r = await cancelarNota(b.deps, 'n1', 'Cliente desistiu da compra antes', 't');
+  assert(r.ok, JSON.stringify(r));
+  const n = b.nota();
+  assertEquals(n.protocolo_cancelamento, PROT_CANC);                 // retEvento/infEvento/nProt
+  assertEquals(n.cancelada_em, '2026-11-17T13:20:00.000Z');          // retEvento/infEvento/dhRegEvento (não o cancelado_em)
+  assertEquals(n.protocolo, PROT_AUT);
+  assertStringIncludes(String(b.arquivos.get(n.xml_cancelamento_path)), '<procEventoNFe');
+  // sequência: /xml só ANTES do POST (data da autorização); depois do POST, só a lista e o XML do evento
+  const iPost = sv.chamadas.findIndex((c) => c.startsWith('POST'));
+  const depois = sv.chamadas.slice(iPost + 1);
+  assertEquals(depois, ['GET /v1/notas/nf_1/eventos', 'GET /v1/notas/nf_1/eventos/ev_canc/xml']);
+  for (const q of sv.reqs.filter((q) => q.url.includes('/eventos'))) assertEquals(q.redirect, 'manual');
+  sóOrigemApi();
+});
+
+Deno.test('Evento: escolha pelo conteúdo — "tipo" na lista só ordena, nunca prova', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  // item rotulado "cancelamento" mas com XML de CC-e; o cancelamento real vem sem rótulo
+  sv.eventos = { status: 200, json: [
+    { tipo: 'cancelamento', xml_url: `${SV}/v1/x/rotulado.xml` },
+    { tipo: 'carta_correcao', xml_url: `${SV}/v1/x/cce.xml` },
+    { xml_url: `${SV}/v1/x/real.xml` },
+  ] };
+  sv.rotas['/v1/x/rotulado.xml'] = { status: 200, text: xmlEvento({ tp: '110110', desc: 'Carta de Correcao' }) };
+  sv.rotas['/v1/x/cce.xml'] = { status: 200, text: xmlEvento({ tp: '110110', desc: 'Carta de Correcao' }) };
+  sv.rotas['/v1/x/real.xml'] = { status: 200, text: xmlEvento() };
+  const b = banco(notaSv());
+  await consultarNota(b.deps, 'n1', 't');
+  assertEquals(b.nota().protocolo_cancelamento, PROT_CANC);
+  const baixados = sv.chamadas.filter((c) => c.startsWith('GET /v1/x/'));
+  assertEquals(baixados[0], 'GET /v1/x/rotulado.xml');            // o rótulo só puxou para a frente
+  assertEquals(baixados.at(-1), 'GET /v1/x/real.xml');
+  // ordem: item com rótulo de cancelamento é tentado primeiro mesmo estando depois
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  sv.eventos = { status: 200, json: { qualquer_nome: [
+    { tipo: 'carta_correcao', xml_url: `${SV}/v1/x/cce.xml` }, { tipo: '110111', xml_url: `${SV}/v1/x/real.xml` }] } };
+  sv.rotas['/v1/x/cce.xml'] = { status: 200, text: xmlEvento({ tp: '110110', desc: 'Carta de Correcao' }) };
+  sv.rotas['/v1/x/real.xml'] = { status: 200, text: xmlEvento() };
+  const b2 = banco(notaSv());
+  await consultarNota(b2.deps, 'n1', 't');
+  assertEquals(b2.nota().protocolo_cancelamento, PROT_CANC);
+  assert(!sv.chamadas.includes('GET /v1/x/cce.xml'));             // achou o válido antes
+});
+
+Deno.test('Evento: xml_url — origem exata, esquemas, portas, userinfo, IPs e rede interna', () => {
+  const ok = ['https://api.sysvelox.com/v1/notas/a/eventos/b/xml', 'https://API.SYSVELOX.COM/v1/x', 'https://api.sysvelox.com:443/v1/x', '/v1/notas/a/eventos/b/xml'];
+  for (const u of ok) { const v = validarUrlXmlEvento(u); assert(v.ok, u); if (v.ok) assertEquals(v.url.origin, 'https://api.sysvelox.com'); }
+  const recusadas = [
+    'http://api.sysvelox.com/v1/x', 'ftp://api.sysvelox.com/x', 'file:///etc/passwd', 'javascript:alert(1)', 'data:text/xml,<a/>',
+    'https://api.sysvelox.com:8443/v1/x', 'https://user@api.sysvelox.com/v1/x', 'https://user:senha@api.sysvelox.com/v1/x',
+    'https://api.sysvelox.com@evil.com/v1/x',
+    'https://127.0.0.1/x', 'https://localhost/x', 'https://api.localhost/x', 'https://10.0.0.5/x', 'https://172.16.0.1/x', 'https://172.31.255.1/x',
+    'https://192.168.1.10/x', 'https://169.254.169.254/latest/meta-data', 'https://[::1]/x', 'https://[fd00::1]/x',
+    'https://0x7f.0.0.1/x', 'https://2130706433/x', 'https://intranet/x', '//evil.com/x', '', null, 42, 'não é url',
+  ];
+  for (const u of recusadas) {
+    const v = validarUrlXmlEvento(u);
+    assertEquals(v.ok, false, String(u));
+  }
+  for (const u of ['https://api.sysvelox.com.evil.com/v1/x', 'https://evil-api.sysvelox.com/x', 'https://sysvelox.com/x', 'https://api.sysvelox.com./x',
+    'https://storage.googleapis.com/bucket/ev.xml?X-Goog-Signature=SEGREDO', 'https://s3.amazonaws.com/b/ev.xml?sig=SEGREDO']) {
+    const v = validarUrlXmlEvento(u);
+    assertEquals(v.ok, false, u);
+    if (!v.ok) {
+      assertEquals(v.tipo, 'host_nao_verificado', u);
+      assertStringIncludes(v.motivo, 'host não verificado');
+      assert(!v.motivo.includes('SEGREDO'), 'token da URL não pode ir para a mensagem');
+    }
+  }
+});
+
+Deno.test('Evento: xml_url fora da origem → pendência, nenhum download, nenhuma chave enviada', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  sv.eventos = { status: 200, json: [
+    { xml_url: 'http://api.sysvelox.com/v1/x/ev.xml' },
+    { xml_url: 'https://api.sysvelox.com.evil.com/v1/x/ev.xml' },
+    { xml_url: 'https://api.sysvelox.com:8443/v1/x/ev.xml' },
+    { xml_url: 'https://usuario@api.sysvelox.com/v1/x/ev.xml' },
+    { xml_url: 'https://169.254.169.254/latest/meta-data' },
+    { xml_url: 'https://storage.googleapis.com/b/ev.xml?sig=SEGREDO' },
+  ] };
+  const b = banco(notaSv());
+  const r = await consultarNota(b.deps, 'n1', 't');
+  assertEquals(b.nota().status, 'cancelada');                     // status fiscal vem do GET
+  assertEquals(b.nota().protocolo_cancelamento, null);            // nada inventado
+  assertEquals(b.nota().xml_cancelamento_path, null);
+  const pend = ((r as any).pendencias as string[]).join(' | ');
+  assertStringIncludes(pend, 'host não verificado');
+  assertStringIncludes(pend, 'storage.googleapis.com');
+  assert(!pend.includes('SEGREDO'));
+  assertEquals(sv.chamadas.filter((c) => c.includes('ev.xml') || c.includes('meta-data')).length, 0);
+  sóOrigemApi();
+});
+
+Deno.test('Evento: resposta 3xx não é seguida (nem a lista, nem o XML) → pendência', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  comEvento();
+  sv.rotas['/v1/notas/nf_1/eventos/ev_canc/xml'] = { status: 302, location: 'https://evil.com/roubar', text: '' };
+  const b = banco(notaSv());
+  const r = await consultarNota(b.deps, 'n1', 't');
+  assertEquals(b.nota().protocolo_cancelamento, null);
+  assertStringIncludes(((r as any).pendencias as string[]).join(' '), 'redirecionamento (HTTP 302) não seguido');
+  assert(!sv.reqs.some((q) => q.host === 'evil.com'), 'seguiu o redirect');
+  sóOrigemApi();
+  // a própria lista redirecionando
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  sv.eventos = { status: 307, location: 'https://evil.com/lista', text: '' };
+  const b2 = banco(notaSv());
+  const r2 = await consultarNota(b2.deps, 'n1', 't');
+  assertStringIncludes(((r2 as any).pendencias as string[]).join(' '), 'Lista de eventos indisponível: redirecionamento (HTTP 307)');
+  assert(!sv.reqs.some((q) => q.host === 'evil.com'));
+  sóOrigemApi();
+});
+
+Deno.test('Evento: lista sem xml_url → pendência com o formato real, rota /eventos/{id}/xml não é inferida', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  sv.eventos = { status: 200, json: [{ id: 'ev_canc', tipo: 'cancelamento', criado_em: '2026-11-17T10:20:00-03:00' }] };
+  sv.rotas['/v1/notas/nf_1/eventos/ev_canc/xml'] = { status: 200, text: xmlEvento() };   // existe, mas não pode ser "adivinhada"
+  const b = banco(notaSv());
+  const r = await consultarNota(b.deps, 'n1', 't');
+  assertEquals(b.nota().protocolo_cancelamento, null);
+  const pend = ((r as any).pendencias as string[]).join(' ');
+  assertStringIncludes(pend, 'não traz xml_url');
+  assertStringIncludes(pend, 'campos do item: id:string, tipo:string, criado_em:string');
+  assert(!pend.includes('ev_canc'), 'valores não vão para a mensagem, só nomes de campos');
+  assert(!sv.chamadas.includes('GET /v1/notas/nf_1/eventos/ev_canc/xml'));
+});
+
+Deno.test('Evento: indisponível (lista vazia, 404, 500, rede) → pendência explícita, nada inventado, sem novo POST', async () => {
+  for (const ev of [
+    { status: 200, json: [] }, { status: 404, json: { error: { code: 'NOT_FOUND', message: 'x' } } },
+    { status: 500, json: {} }, { status: 0, erroRede: true },
+  ] as Rota[]) {
+    resetSv();
+    sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; sv.eventos = ev;
+    const b = banco(notaSv());
+    const r = await consultarNota(b.deps, 'n1', 't');
+    assertEquals(b.nota().status, 'cancelada', JSON.stringify(ev));
+    assertEquals(b.nota().protocolo_cancelamento, null);
+    assertEquals(b.nota().cancelada_em, null);
+    assertEquals(b.nota().xml_cancelamento_path, null);
+    assert(((r as any).pendencias as string[]).some((p) => /evento/i.test(p)));
+    assertEquals(posts(), 0);
+  }
+});
+
+Deno.test('Evento: protocolo do evento fora de 15 dígitos (ex.: formato não confirmado do sandbox) → recusado, regra não afrouxa', async () => {
+  for (const prot of ['99926000000077', '9992600000007777', 'SIMCANC123', '']) {
+    resetSv();
+    sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEvento({ prot }));
+    const b = banco(notaSv());
+    const r = await consultarNota(b.deps, 'n1', 't');
+    assertEquals(b.nota().protocolo_cancelamento, null, prot);
+    assertEquals(b.nota().xml_cancelamento_path, null, prot);
+    assertStringIncludes(((r as any).pendencias as string[]).join(' '), 'Protocolo do evento ausente ou fora do formato');
+  }
+  // protocolo de sandbox com 15 dígitos (prefixo 999) é aceito
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEvento({ prot: '999260000000777' }));
+  const b = banco(notaSv());
+  await consultarNota(b.deps, 'n1', 't');
+  assertEquals(b.nota().protocolo_cancelamento, '999260000000777');
+});
+
+Deno.test('Evento: /xml depois do cancelamento continua sendo a autorização — só alimenta data_autorizacao', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; sv.eventos = { status: 200, json: [] };
+  const errada = '2026-11-17T12:59:00.000Z';
+  const b = banco(notaSv({ data_autorizacao: errada }));
+  await consultarNota(b.deps, 'n1', 't');
+  assertEquals(b.nota().data_autorizacao, AUT_ISO);              // evidência da autorização
+  assertEquals(b.nota().xml_cancelamento_path, null);             // a autorização nunca vira evento
+  assertEquals(b.nota().xml_path, notaSv().xml_path);
+});
+
+Deno.test('Evento: buscarEventoCancelamento limita tentativas e não baixa nada sem URL válida', async () => {
+  const baixados: string[] = [];
+  const lista = Array.from({ length: 15 }, (_, i) => ({ xml_url: `${SV}/v1/x/${i}.xml` }));
+  const r = await buscarEventoCancelamento(lista, async (u) => { baixados.push(u.pathname); return 'lixo'; }, CHAVE, PROT_AUT);
+  assertEquals(baixados.length, 10);
+  assertStringIncludes(String(r.falha_documento), 'só os 10 primeiros de 15');
+  const r2 = await buscarEventoCancelamento('texto', async () => { throw new Error('não deveria baixar'); }, CHAVE, PROT_AUT);
+  assertStringIncludes(String(r2.falha_documento), 'formato recebido: string');
+});
+
+Deno.test('Evento: evento que cita OUTRO protocolo de autorização é recusado (também quando o ERP não tem o protocolo e ele vem do /xml)', async () => {
+  for (const protocoloLocal of [PROT_AUT, null]) {
+    resetSv();
+    sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+    comEvento(xmlEvento({ protAut: '135260000000002' }));
+    const b = banco(notaSv({ protocolo: protocoloLocal }));
+    const r = await consultarNota(b.deps, 'n1', 't');
+    assertEquals(b.nota().protocolo_cancelamento, null, String(protocoloLocal));
+    assertEquals(b.nota().xml_cancelamento_path, null);
+    assertStringIncludes(((r as any).pendencias as string[]).join(' '), 'Protocolo de autorização citado no evento diferente');
+  }
 });
