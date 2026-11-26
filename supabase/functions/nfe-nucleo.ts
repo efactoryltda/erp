@@ -61,7 +61,7 @@ function decodificar(s: string): string {
 export function parseXmlSeguro(entrada: string): NoXml {
   if (typeof entrada !== 'string') throw new ErroXml('Conteúdo não é texto.');
   if (entrada.length > TAMANHO_MAX_XML) throw new ErroXml('XML grande demais.');
-  let s = entrada.replace(/^﻿/, '');
+  let s = entrada.replace(/^\uFEFF/, '');
   if (/<!DOCTYPE/i.test(s) || /<!ENTITY/i.test(s)) throw new ErroXml('XML com DTD/entidades declaradas não é aceito.');
   let i = 0;
   const n = s.length;
