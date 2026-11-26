@@ -391,6 +391,19 @@
   }
   .busca-tabela{ padding:8px 10px; border:1px solid var(--border); border-radius:6px; font-size:14px; width:100%; max-width:380px; margin-bottom:12px; box-sizing:border-box; font-family:inherit; }
   /* ---- Notas fiscais (Lote 11) ---- */
+  /* Notas fiscais — sub-abas (A emitir / Emitidas / Clientes / Configuração) */
+  .nfe-subabas{ display:flex; gap:2px; border-bottom:1px solid var(--border); margin:-4px 0 18px; overflow-x:auto; }
+  .nfe-subabas button.nfe-subaba{ background:transparent; color:var(--muted); border:0; border-bottom:2px solid transparent; border-radius:0;
+    padding:10px 14px; font-size:14px; font-weight:600; white-space:nowrap; display:inline-flex; align-items:center; gap:7px; transform:none; }
+  .nfe-subabas button.nfe-subaba:hover{ color:var(--text); background:rgba(17,17,17,.04); opacity:1; }
+  .nfe-subabas button.nfe-subaba.ativa{ color:var(--text); border-bottom-color:var(--accent); }
+  .nfe-subabas .badge-contador{ margin-left:0; padding:1px 8px; }
+  .nfe-subabas .badge-contador:empty{ display:none; }
+  #view-notas-fiscais [data-nfe-sub][hidden]{ display:none !important; }
+  .nfe-mais{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  .nfe-mais[hidden]{ display:none; }
+  @media (max-width:760px){ .nfe-subabas{ gap:0; } .nfe-subabas button.nfe-subaba{ padding:9px 5px; font-size:13px; gap:4px; } .nfe-subabas .badge-contador{ padding:1px 6px; } }
+  .nfe-link-sub{ background:none !important; border:0 !important; padding:0 !important; color:inherit !important; text-decoration:underline; font:inherit; cursor:pointer; }
   .nfe-banner{ padding:12px 16px; border-radius:8px; margin-bottom:20px; font-size:14px; border:1px solid var(--border); background:#f1f2f4; line-height:1.5; }
   .nfe-banner.simulacao, .nfe-amb-aviso.simulacao{ background:#fff7e0; border-color:#f0c36d; color:#7a5200; }
   .nfe-banner.homologacao, .nfe-amb-aviso.homologacao{ background:#e6f0ff; border-color:#9cbcf0; color:#1d4ed8; }
@@ -982,7 +995,14 @@
     <h2 data-t="TITULO_NFE">Notas fiscais</h2>
     <div class="nfe-banner" id="nfe-banner">Carregando configuração fiscal…</div>
 
-    <div class="card">
+    <div class="nfe-subabas" role="tablist" aria-label="Seções das notas fiscais">
+      <button type="button" class="nfe-subaba" role="tab" data-sub="emitir">A emitir <span class="badge-contador" id="nfe-cont-emitir"></span></button>
+      <button type="button" class="nfe-subaba" role="tab" data-sub="emitidas">Emitidas <span class="badge-contador" id="nfe-cont-emitidas"></span></button>
+      <button type="button" class="nfe-subaba" role="tab" data-sub="clientes">Clientes <span class="badge-contador" id="badge-nfe-clientes"></span></button>
+      <button type="button" class="nfe-subaba" role="tab" data-sub="config">Configuração <span class="badge-contador" id="badge-nfe-config"></span></button>
+    </div>
+
+    <div class="card" data-nfe-sub="emitir">
       <h3 data-t="CARD_NFE_PENDENTES">Vendas sem nota fiscal (fora do Mercado Livre)</h3>
       <p class="muted" style="margin-top:-6px;" data-t="NFE_PENDENTES_AJUDA">A nota NÃO é emitida sozinha: escolha a venda e clique em "Emitir NF-e" quando quiser. Vendas do Mercado Livre têm a nota emitida pelo próprio ML.</p>
       <div style="display:flex; gap:10px; align-items:end; flex-wrap:wrap; margin-bottom:10px;">
@@ -996,9 +1016,14 @@
           <tbody id="nfe-p-tbody"></tbody></table>
       </div>
       <div class="empty" id="nfe-p-vazio" style="display:none;">Nenhuma venda sem nota no período.</div>
+      <div class="nfe-mais" id="nfe-p-mais-wrap" hidden>
+        <span class="muted" id="nfe-p-mais-info"></span>
+        <button type="button" class="secondary" id="nfe-p-mais">Ver mais 15</button>
+        <button type="button" class="secondary" id="nfe-p-todas">Ver todas</button>
+      </div>
     </div>
 
-    <div class="card">
+    <div class="card" data-nfe-sub="emitidas" hidden>
       <h3 data-t="CARD_NFE_NOTAS">Notas emitidas</h3>
       <form class="inline" id="nfe-f-form">
         <div class="field"><label for="nfe-f-de">Emitidas de</label><input type="date" id="nfe-f-de"></div>
@@ -1017,6 +1042,7 @@
         <button type="button" class="secondary" id="nfe-zip-selecionadas" disabled>⬇ Baixar XML das selecionadas (.zip)</button>
         <span class="muted" id="nfe-zip-msg"></span>
       </div>
+      <input type="search" class="busca-tabela" id="nfe-f-busca" placeholder="Buscar por nº, cliente, CPF/CNPJ ou chave…" autocomplete="off" style="max-width:420px;">
       <div class="tabela-rolavel">
         <table id="nfe-tabela"><thead><tr>
           <th><input type="checkbox" id="nfe-sel-todas" title="Selecionar todas"></th>
@@ -1027,13 +1053,9 @@
       <div class="muted" id="nfe-info" style="margin-top:8px;"></div>
     </div>
 
-    <div class="card collapsible-card" id="card-nfe-clientes">
-      <div class="collapsible-header" onclick="toggleCollapsible('nfe-clientes')">
-        <span class="collapsible-chevron">▸</span>
-        <h3 data-t="CARD_NFE_CLIENTES">Clientes (destinatários das notas)</h3>
-        <span class="badge-contador" id="badge-nfe-clientes">0</span>
-      </div>
-      <div class="collapsible-content-wrap"><div class="collapsible-content-inner"><div class="nfe-col-pad">
+    <div class="card" id="card-nfe-clientes" data-nfe-sub="clientes" hidden>
+      <h3 data-t="CARD_NFE_CLIENTES">Clientes (destinatários das notas)</h3>
+      <div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
           <input type="search" class="busca-tabela" id="nfe-cli-busca" placeholder="Buscar por nome, CPF/CNPJ ou cidade…" autocomplete="off" style="flex:1; min-width:220px; margin:0;">
           <button type="button" id="nfe-cli-novo">+ Novo cliente</button>
@@ -1041,16 +1063,12 @@
         <div class="tabela-rolavel"><table><thead><tr><th>Nome</th><th>CPF/CNPJ</th><th>Cidade/UF</th><th>E-mail</th><th></th></tr></thead>
           <tbody id="nfe-cli-tbody"></tbody></table></div>
         <div class="empty" id="nfe-cli-vazio" style="display:none;">Nenhum cliente cadastrado ainda.</div>
-      </div></div></div>
+      </div>
     </div>
 
-    <div class="card collapsible-card" id="card-nfe-config">
-      <div class="collapsible-header" onclick="toggleCollapsible('nfe-config')">
-        <span class="collapsible-chevron">▸</span>
-        <h3 data-t="CARD_NFE_CONFIG">Configuração fiscal da empresa</h3>
-        <span class="badge-contador" id="badge-nfe-config">!</span>
-      </div>
-      <div class="collapsible-content-wrap"><div class="collapsible-content-inner"><div class="nfe-col-pad">
+    <div class="card" id="card-nfe-config" data-nfe-sub="config" hidden>
+      <h3 data-t="CARD_NFE_CONFIG">Configuração fiscal da empresa</h3>
+      <div>
         <p class="muted" style="margin-top:0;">Dados que saem como EMITENTE na nota. Confira com o cartão CNPJ e o cadastro na SEFAZ-SP.</p>
         <form class="inline" id="nfe-c-form" onsubmit="return false;">
           <div class="field" style="min-width:260px;"><label for="nfe-c-razao">Razão social *</label><input type="text" id="nfe-c-razao" maxlength="60"></div>
@@ -1113,7 +1131,7 @@
           <button type="button" class="secondary" id="nfe-c-testar-sv">Testar SysVelox (emite 1 nota de teste)</button>
           <button type="button" class="danger" id="nfe-c-limpar-sim">Apagar notas de simulação</button>
         </div>
-      </div></div></div>
+      </div>
     </div>
   </div>
 
@@ -6011,6 +6029,12 @@ let nfeConfig = null;          // linha de fiscal_config
 let nfeNumeracao = [];
 let nfeClientes = [];
 let nfeNotasCache = [];
+let nfePendentes = [];
+let nfeNotasTotal = 0;
+let nfePendLimite = 15;
+const NFE_PEND_PASSO = 15;
+const NFE_SUBABAS = ['emitir', 'emitidas', 'clientes', 'config'];
+const NFE_SUBABA_CHAVE = 'erp.nfe.subaba';
 let nfeEmissao = { pedidoId: null, pronto: false };
 let nfeCancelarId = null;
 let nfeClienteEditandoId = null;
@@ -6092,9 +6116,10 @@ function renderNfeBanner(){
   const pend = nfeConfigPendencias(c);
   b.className = 'nfe-banner ' + c.ambiente;
   b.innerHTML = `<strong>Ambiente: ${esc(NFE_AMBIENTE_LABEL[c.ambiente])}</strong> · plataforma: ${esc(NFE_PROVEDOR_LABEL[c.provedor] || c.provedor)} · série ${esc(c.serie)}` +
-    (pend.length ? `<br>⚠️ Configuração fiscal incompleta: falta ${esc(pend.join(', '))} — abra "Configuração fiscal da empresa" abaixo.` : '');
+    (pend.length ? `<br>⚠️ Configuração fiscal incompleta: falta ${esc(pend.join(', '))} — <button type="button" class="nfe-link-sub" onclick="mostrarSubabaNfe('config')">abrir Configuração</button>.` : '');
   const bc = document.getElementById('badge-nfe-config');
-  bc.textContent = pend.length ? pend.length + ' pendente' + (pend.length > 1 ? 's' : '') : 'ok';
+  bc.textContent = pend.length ? String(pend.length) : '';
+  bc.title = pend.length ? pend.length + ' pendência(s) na configuração fiscal' : '';
   bc.classList.toggle('pendente', pend.length > 0);
   document.getElementById('nfe-f-ambiente').value = document.getElementById('nfe-f-ambiente').dataset.mexido ? document.getElementById('nfe-f-ambiente').value : c.ambiente;
 }
@@ -6475,7 +6500,8 @@ async function emitirNF(){
     if (!r.nota) throw new Error(r.erro || 'Falha desconhecida.');
     const n = r.nota;
     if (n.status === 'autorizada') {
-      msgNfe('nfe-e-msg', `✅ <strong>NF-e nº ${n.numero} (série ${n.serie}) AUTORIZADA</strong> — ${esc(n.motivo || '')}<br>Chave: ${esc(fmtChave(n.chave))}`, 'ok');
+      msgNfe('nfe-e-msg', `✅ <strong>NF-e nº ${n.numero} (série ${n.serie}) AUTORIZADA</strong> — ${esc(n.motivo || '')}<br>Chave: ${esc(fmtChave(n.chave))}`
+        + `<br><button type="button" class="secondary" style="margin-top:8px;" onclick="irParaEmitidasNfe()">Ver em Emitidas (DANFE e XML)</button>`, 'ok');
       btn.textContent = 'Emitida';
     } else if (n.status === 'processando') {
       msgNfe('nfe-e-msg', `⏳ Nota enviada, a SEFAZ ainda está processando… o ERP vai conferindo sozinho.`, 'aviso');
@@ -6518,11 +6544,28 @@ async function loadNfePendentes(){
   const tb = document.getElementById('nfe-p-tbody');
   const dias = Number(document.getElementById('nfe-p-dias').value);
   const { data, error } = await supabaseClient.rpc('nfe_pedidos_sem_nota', { p_dias: dias });
-  if (error) { tb.innerHTML = ''; const v = document.getElementById('nfe-p-vazio'); v.style.display = 'block'; v.textContent = 'Indisponível: ' + error.message; return; }
+  if (error) { tb.innerHTML = ''; nfePendentes = []; document.getElementById('nfe-p-mais-wrap').hidden = true; document.getElementById('nfe-cont-emitir').textContent = ''; const v = document.getElementById('nfe-p-vazio'); v.style.display = 'block'; v.textContent = 'Indisponível: ' + error.message; return; }
+  nfePendentes = data || [];
+  nfePendLimite = NFE_PEND_PASSO;
+  renderNfePendentes();
+}
+function renderNfePendentes(){
+  const tb = document.getElementById('nfe-p-tbody');
+  const data = nfePendentes;
   const v = document.getElementById('nfe-p-vazio');
   v.textContent = 'Nenhuma venda sem nota no período.';
   v.style.display = data.length ? 'none' : 'block';
-  tb.innerHTML = data.map(p => `<tr>
+  const ce = document.getElementById('nfe-cont-emitir');
+  ce.textContent = data.length ? String(data.length) : '';
+  ce.classList.toggle('pendente', data.length > 0);
+  const restante = data.length - nfePendLimite;
+  document.getElementById('nfe-p-mais-wrap').hidden = restante <= 0;
+  if (restante > 0) {
+    document.getElementById('nfe-p-mais-info').textContent = `Mostrando ${nfePendLimite} de ${data.length} vendas.`;
+    document.getElementById('nfe-p-mais').textContent = `Ver mais ${Math.min(NFE_PEND_PASSO, restante)}`;
+    document.getElementById('nfe-p-todas').textContent = `Ver todas (${data.length})`;
+  }
+  tb.innerHTML = data.slice(0, nfePendLimite).map(p => `<tr>
       <td>${fmtDataBR(p.data_pedido)}</td><td>${esc(CANAL_LABEL[p.canal] || p.canal)}</td><td>${esc(p.cliente_nome || '-')}</td>
       <td class="num">${fmtMoeda(p.valor_total)}</td>
       <td>${p.ultima_nota_status ? badgeNfe(p.ultima_nota_status) + (p.ultima_nota_numero != null ? ` nº ${esc(p.ultima_nota_numero)}` : '') + `<br><small class="muted">${esc(p.ultima_nota_motivo || '')}</small>` : '<span class="muted">—</span>'}</td>
@@ -6554,15 +6597,28 @@ async function loadNotasFiscais(){
   const { data, error, count } = await queryNotasNfe(f, 'id, pedido_id, numero, serie, chave, status, codigo_status, motivo, data_emissao, data_autorizacao, destinatario_nome, destinatario_documento, destinatario_email, valor_total, xml_path, pdf_path, xml_cancelamento_path, ambiente, provedor, simulado, email_enviado_em, cancelada_em, motivo_cancelamento, protocolo_cancelamento').range(0, 199);
   const tb = document.getElementById('nfe-tbody');
   const vazio = document.getElementById('nfe-vazio');
-  if (error) { tb.innerHTML = ''; vazio.style.display = 'block'; vazio.textContent = 'Indisponível: ' + error.message; return; }
+  if (error) { tb.innerHTML = ''; nfeNotasCache = []; nfeNotasTotal = 0; document.getElementById('nfe-cont-emitidas').textContent = ''; vazio.style.display = 'block'; vazio.textContent = 'Indisponível: ' + error.message; return; }
   nfeNotasCache = data || [];
-  vazio.textContent = 'Nenhuma nota no filtro.';
-  vazio.style.display = nfeNotasCache.length ? 'none' : 'block';
-  document.getElementById('nfe-info').textContent = count > nfeNotasCache.length
-    ? `Mostrando as ${nfeNotasCache.length} mais recentes de ${count}. O "Baixar XML do período" baixa todas as ${count}.`
-    : (count ? `${count} nota(s) no filtro.` : '');
+  nfeNotasTotal = count || 0;
+  document.getElementById('nfe-cont-emitidas').textContent = nfeNotasTotal ? String(nfeNotasTotal) : '';
+  renderNotasNfe();
+}
+function renderNotasNfe(){
+  const tb = document.getElementById('nfe-tbody');
+  const vazio = document.getElementById('nfe-vazio');
+  const count = nfeNotasTotal;
+  const partes = normalizarBusca(document.getElementById('nfe-f-busca').value).split(/\s+/).filter(Boolean);
+  const lista = nfeNotasCache.filter(n => !partes.length || partes.every(x => normalizarBusca([
+    n.numero, n.serie, n.destinatario_nome, n.destinatario_documento, fmtDoc(n.destinatario_documento), n.chave,
+  ].join(' ')).includes(x)));
+  vazio.textContent = partes.length && nfeNotasCache.length ? 'Nenhuma nota carregada bate com a busca.' : 'Nenhuma nota no filtro.';
+  vazio.style.display = lista.length ? 'none' : 'block';
+  document.getElementById('nfe-info').textContent = (partes.length ? `${lista.length} de ${nfeNotasCache.length} nota(s) carregadas batem com a busca. ` : '')
+    + (count > nfeNotasCache.length
+      ? `Mostrando as ${nfeNotasCache.length} mais recentes de ${count}. O "Baixar XML do período" baixa todas as ${count}.`
+      : (count && !partes.length ? `${count} nota(s) no filtro.` : ''));
   document.getElementById('nfe-sel-todas').checked = false;
-  tb.innerHTML = nfeNotasCache.map(n => {
+  tb.innerHTML = lista.map(n => {
     const acoes = [];
     if (n.status === 'autorizada') {
       acoes.push(`<button type="button" class="cr-link-btn" onclick="abrirDanfeNfe('${n.id}')">DANFE</button>`);
@@ -6823,8 +6879,33 @@ function celulaNfPedido(p, nota){
   return '<span class="muted" title="A nota das vendas do Mercado Livre é emitida pelo próprio ML. Ela aparece aqui quando a importação das notas do ML estiver pronta.">pelo ML</span>';
 }
 
+// ---------- sub-abas ----------
+function subabaSalvaNfe(){
+  try { const s = localStorage.getItem(NFE_SUBABA_CHAVE); return NFE_SUBABAS.includes(s) ? s : 'emitir'; } catch { return 'emitir'; }
+}
+function mostrarSubabaNfe(sub, salvar = true){
+  if (!NFE_SUBABAS.includes(sub)) sub = 'emitir';
+  document.querySelectorAll('#view-notas-fiscais [data-nfe-sub]').forEach(el => { el.hidden = el.dataset.nfeSub !== sub; });
+  document.querySelectorAll('#view-notas-fiscais .nfe-subaba').forEach(b => {
+    const ativa = b.dataset.sub === sub;
+    b.classList.toggle('ativa', ativa);
+    b.setAttribute('aria-selected', ativa ? 'true' : 'false');
+  });
+  if (salvar) { try { localStorage.setItem(NFE_SUBABA_CHAVE, sub); } catch { /* navegador sem storage: só não lembra */ } }
+}
+// usado pela janela de emissão (que também abre a partir da aba Vendas)
+function irParaEmitidasNfe(){
+  document.getElementById('nfe-modal-emitir').style.display = 'none';
+  try { localStorage.setItem(NFE_SUBABA_CHAVE, 'emitidas'); } catch { /* idem */ }
+  const view = document.getElementById('view-notas-fiscais');
+  if (view.classList.contains('active')) { mostrarSubabaNfe('emitidas'); return; }
+  const nav = document.querySelector('.nav-item[data-view="notas-fiscais"]');
+  if (nav) nav.click(); else mostrarSubabaNfe('emitidas');
+}
+
 // ---------- abrir a aba ----------
 async function abrirNotasFiscais(){
+  mostrarSubabaNfe(subabaSalvaNfe(), false);
   await loadNfeConfig();
   if (!nfeConfig) return;
   loadNfePendentes();
@@ -6836,6 +6917,11 @@ async function abrirNotasFiscais(){
 (function ligarEventosNfe(){
   const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
   on('nfe-p-atualizar', 'click', loadNfePendentes);
+  on('nfe-p-mais', 'click', () => { nfePendLimite += NFE_PEND_PASSO; renderNfePendentes(); });
+  on('nfe-p-todas', 'click', () => { nfePendLimite = nfePendentes.length; renderNfePendentes(); });
+  on('nfe-f-busca', 'input', renderNotasNfe);
+  document.querySelectorAll('#view-notas-fiscais .nfe-subaba').forEach(b => b.addEventListener('click', () => mostrarSubabaNfe(b.dataset.sub)));
+  mostrarSubabaNfe(subabaSalvaNfe(), false);
   on('nfe-p-dias', 'change', loadNfePendentes);
   on('nfe-f-form', 'submit', (e) => { e.preventDefault(); loadNotasFiscais(); });
   on('nfe-f-ambiente', 'change', (e) => { e.target.dataset.mexido = '1'; });
