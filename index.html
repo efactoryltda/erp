@@ -2809,7 +2809,7 @@ function dgDesenhar(){
   if (fora > 0.005 && fat > 0){
     const partes = [];
     if (nsc) partes.push(`${dgInt(nsc)} ${nsc === 1 ? 'pedido' : 'pedidos'} com produto sem custo cadastrado (${dgMoeda0(fsc)})`);
-    if (nsl) partes.push(`${dgInt(nsl)} ${nsl === 1 ? 'pedido' : 'pedidos'} sem valor líquido (${dgMoeda0(fsl)})` + (cs.includes('shopee') ? ' — a Shopee ainda não informa o líquido ao ERP' : ''));
+    if (nsl) partes.push(`${dgInt(nsl)} ${nsl === 1 ? 'pedido' : 'pedidos'} sem valor líquido (${dgMoeda0(fsl)})`);
     aviso.innerHTML = `<b>Atenção: ${dgPct(fora / fat)} do faturamento do período (${dgMoeda0(fora)}) está fora do lucro estimado.</b> ${partes.join(' · ')}. O lucro e a margem acima consideram só as vendas com líquido e custo conhecidos.`;
     aviso.style.display = '';
   } else aviso.style.display = 'none';
