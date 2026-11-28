@@ -90,7 +90,7 @@ async function mockFetch(input: RequestInfo | URL, init?: RequestInit, saltos = 
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => mockFetch(input, init)) as typeof fetch;
 
 const { __teste } = await import('./nfe.ts');
-const { provedorSimulacao, provedorSysVelox, diagLote17 } = __teste;
+const { provedorSimulacao, provedorSysVelox } = __teste;
 
 // ---------- fixtures ----------
 const CHAVE = '35261112345678000199550030000001231123456780';
@@ -902,38 +902,174 @@ Deno.test('Evento: evento que cita OUTRO protocolo de autorização é recusado 
 });
 
 // ============================================================
-// [DIAG-LOTE17] — log temporário do XML bruto do evento (só com chave sk_test_)
+// Lote 17 — layout simplificado do evento no SANDBOX da SysVelox (só com chave sk_test_)
 // ============================================================
-function capturarLog<T>(fn: () => Promise<T> | T): Promise<string[]> {
+// XML REAL capturado pelo [DIAG-LOTE17] em 28/11/2026 (nota nº 2, série 3, sandbox), byte a byte.
+// O nProt sob evento/infEvento é o protocolo de AUTORIZAÇÃO da nota (999780245199298);
+// o retEvento NÃO traz nProt.
+const CHAVE_REAL = '35261161352525000180550030000000021726391673';
+const PROT_AUT_REAL = '999780245199298';
+const XML_SANDBOX_REAL = '<procEventoNFe xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.00"><evento versao="1.00"><infEvento><chNFe>35261161352525000180550030000000021726391673</chNFe><tpEvento>110111</tpEvento><descEvento>Cancelamento</descEvento><nProt>999780245199298</nProt><xJust>teste simples de cancel</xJust></infEvento></evento><retEvento versao="1.00"><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado a NF-e (SANDBOX - SEM VALOR FISCAL)</xMotivo><chNFe>35261161352525000180550030000000021726391673</chNFe><dhRegEvento>2026-11-26T21:05:13-03:00</dhRegEvento></infEvento></retEvento></procEventoNFe>';
+
+// mesmo formato do real, parametrizável (fixtures CHAVE / PROT_AUT)
+function xmlEventoSandbox(o: { chave?: string; retChave?: string; protAut?: string; retProt?: string; dh?: string | null; cStat?: string; tp?: string; desc?: string; semRet?: boolean; ns?: string } = {}) {
+  const ch = o.chave ?? CHAVE;
+  const dh = o.dh === null ? '' : `<dhRegEvento>${o.dh ?? '2026-11-17T10:20:00-03:00'}</dhRegEvento>`;
+  const retProt = o.retProt === undefined ? '' : `<nProt>${o.retProt}</nProt>`;
+  const ret = o.semRet ? '' : `<retEvento versao="1.00"><infEvento><cStat>${o.cStat ?? '135'}</cStat><xMotivo>Evento registrado e vinculado a NF-e (SANDBOX - SEM VALOR FISCAL)</xMotivo><chNFe>${o.retChave ?? ch}</chNFe>${dh}${retProt}</infEvento></retEvento>`;
+  return `<procEventoNFe xmlns="${o.ns ?? NS}" versao="1.00"><evento versao="1.00"><infEvento><chNFe>${ch}</chNFe><tpEvento>${o.tp ?? '110111'}</tpEvento><descEvento>${o.desc ?? 'Cancelamento'}</descEvento><nProt>${o.protAut ?? PROT_AUT}</nProt><xJust>teste simples de cancel</xJust></infEvento></evento>${ret}</procEventoNFe>`;
+}
+const PEND_SEM_PROT = 'Protocolo do cancelamento não informado no XML do evento';
+
+Deno.test('Sandbox: XML REAL do sandbox é aceito com sandbox=true (data do dhRegEvento, protocolo do cancelamento nulo, nProt = autorização)', () => {
+  const v = validarXmlEventoCancelamento(XML_SANDBOX_REAL, CHAVE_REAL, { protocoloAutorizacao: PROT_AUT_REAL, sandbox: true });
+  assert(v.ok, JSON.stringify(v));
+  assertEquals(v.valor.layout, 'sandbox_simplificado');
+  assertEquals(v.valor.protocolo, null);                                   // nunca o protocolo de autorização
+  assertEquals(v.valor.protocolo_autorizacao, PROT_AUT_REAL);
+  assertEquals(v.valor.cStat, '135');
+  assertEquals(v.valor.data, { instante: '2026-11-27T00:05:13.000Z', original: '2026-11-26T21:05:13-03:00' });
+  assertEquals(v.valor.tpAmb, null);
+});
+
+Deno.test('Sandbox: XML REAL do sandbox é RECUSADO em produção (sem sandbox) — layout oficial continua obrigatório', () => {
+  for (const opcoes of [{}, { sandbox: false }, { protocoloAutorizacao: PROT_AUT_REAL }, { protocoloAutorizacao: PROT_AUT_REAL, sandbox: false }]) {
+    const v = validarXmlEventoCancelamento(XML_SANDBOX_REAL, CHAVE_REAL, opcoes);
+    assertEquals(v.ok, false);
+    if (!v.ok) assertMatch(v.motivo, /sem detEvento .*só é aceito no sandbox/);
+  }
+  assertEquals(validarXmlEventoCancelamento(xmlEventoSandbox(), CHAVE, { protocoloAutorizacao: PROT_AUT }).ok, false);
+});
+
+Deno.test('Sandbox: layout OFICIAL continua aceito nos dois modos, com as mesmas regras (15 dígitos, ≠ autorização)', () => {
+  for (const sandbox of [false, true]) {
+    const v = validarXmlEventoCancelamento(xmlEvento(), CHAVE, { protocoloAutorizacao: PROT_AUT, sandbox });
+    assert(v.ok, JSON.stringify(v));
+    assertEquals(v.valor.layout, 'oficial');
+    assertEquals(v.valor.protocolo, PROT_CANC);
+    for (const prot of ['', '999', '1352600000007770', PROT_AUT]) {          // oficial sem nProt no retorno continua recusado
+      const x = prot === '' ? xmlEvento().replace(`<nProt>${PROT_CANC}</nProt>`, '') : xmlEvento({ prot });
+      assertEquals(validarXmlEventoCancelamento(x, CHAVE, { protocoloAutorizacao: PROT_AUT, sandbox }).ok, false, `prot "${prot}" sandbox=${sandbox}`);
+    }
+  }
+});
+
+Deno.test('Sandbox: layout simplificado com sandbox=true mantém todas as outras checagens', () => {
+  assert(validarXmlEventoCancelamento(xmlEventoSandbox(), CHAVE, { protocoloAutorizacao: PROT_AUT, sandbox: true }).ok);
+  const casos: [string, string][] = [
+    ['outro evento (110110)', xmlEventoSandbox({ tp: '110110' })],
+    ['chave divergente', xmlEventoSandbox({ chave: CHAVE_OUTRA })],
+    ['chave divergente no retorno', xmlEventoSandbox({ retChave: CHAVE_OUTRA })],
+    ['descEvento errado', xmlEventoSandbox({ desc: 'Carta de Correcao' })],
+    ['rejeição 573', xmlEventoSandbox({ cStat: '573' })],
+    ['sem retEvento', xmlEventoSandbox({ semRet: true })],
+    ['namespace errado', xmlEventoSandbox({ ns: 'http://exemplo.invalid/nfe' })],
+    ['protocolo de autorização diferente', xmlEventoSandbox({ protAut: '135260000000002' })],
+    ['nProt do retorno fora do formato', xmlEventoSandbox({ retProt: '999' })],
+    ['nProt do retorno = autorização', xmlEventoSandbox({ retProt: PROT_AUT })],
+    ['XML malformado', xmlEventoSandbox().replace('</retEvento>', '')],
+    ['entidade', xmlEventoSandbox().replace('teste simples', 'teste &foo; simples')],
+  ];
+  for (const [nome, xml] of casos) {
+    assertEquals(validarXmlEventoCancelamento(xml, CHAVE, { protocoloAutorizacao: PROT_AUT, sandbox: true }).ok, false, nome);
+  }
+  // se o sandbox passar a mandar nProt no retEvento (15 dígitos, ≠ autorização), ele é usado
+  const v = validarXmlEventoCancelamento(xmlEventoSandbox({ retProt: PROT_CANC }), CHAVE, { protocoloAutorizacao: PROT_AUT, sandbox: true });
+  assert(v.ok && v.valor.protocolo === PROT_CANC);
+  // data sem fuso não vira data: evidência sem data (pendência), nada inventado
+  const s = validarXmlEventoCancelamento(xmlEventoSandbox({ dh: '2026-11-17T10:20:00' }), CHAVE, { sandbox: true });
+  assert(s.ok && s.valor.data === null);
+});
+
+Deno.test('Sandbox: buscarEventoCancelamento só aceita o simplificado com { sandbox: true }', async () => {
+  const lista = [{ xml_url: '/v1/x/ev.xml' }];
+  const baixar = async () => xmlEventoSandbox();
+  const prod = await buscarEventoCancelamento(lista, baixar, CHAVE, PROT_AUT);
+  assertEquals(prod.evidencia, undefined);
+  assertMatch(String(prod.falha_documento), /só é aceito no sandbox/);
+  const prod2 = await buscarEventoCancelamento(lista, baixar, CHAVE, PROT_AUT, { sandbox: false });
+  assertEquals(prod2.evidencia, undefined);
+  const sb = await buscarEventoCancelamento(lista, baixar, CHAVE, PROT_AUT, { sandbox: true });
+  assertEquals(sb.evidencia?.layout, 'sandbox_simplificado');
+  assertEquals(sb.xml, xmlEventoSandbox());
+});
+
+Deno.test('Sandbox (sk_test_): consulta reconcilia com o XML simplificado — cancelada_em do dhRegEvento, XML arquivado, protocolo pendente; repetir não duplica', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEventoSandbox());
+  const b = banco(notaSv());
+  const r = await consultarNota(b.deps, 'n1', 't');
+  assert(r.ok, JSON.stringify(r));
+  const n = b.nota();
+  assertEquals(n.status, 'cancelada');
+  assertEquals(n.cancelada_em, '2026-11-17T13:20:00.000Z');               // dhRegEvento (com fuso)
+  assertEquals(n.protocolo_cancelamento, null);                            // não inventado, não copiado da autorização
+  assertEquals(n.protocolo, PROT_AUT);                                     // autorização intacta
+  assertEquals(b.arquivos.get(n.xml_cancelamento_path), xmlEventoSandbox());
+  assertStringIncludes(((r as any).pendencias as string[]).join(' '), PEND_SEM_PROT);
+  const ev = b.eventos.find((e) => e.tipo === 'reconciliacao_cancelamento');
+  assertEquals((ev?.detalhe as any)?.layout_evento, 'sandbox_simplificado');
+  assertEquals((ev?.detalhe as any)?.fonte_data, 'retEvento.dhRegEvento');
+  // segunda consulta: nada muda, nada novo é gravado
+  const nUpd = b.updates.length, nEv = b.eventos.length, nArq = b.arquivos.size;
+  const r2 = await consultarNota(b.deps, 'n1', 't');
+  assert(r2.ok);
+  assertEquals([b.updates.length, b.eventos.length, b.arquivos.size], [nUpd, nEv, nArq]);
+  assertEquals(posts(), 0);
+  sóOrigemApi();
+});
+
+Deno.test('Sandbox (sk_test_): cancelamento pelo ERP com XML simplificado → data do evento (não o cancelado_em), protocolo do cancelamento pendente', async () => {
+  resetSv();
+  sv.doc = docSv('authorized'); sv.xml = { status: 200, text: xmlAut() };
+  sv.cancel = { status: 200, json: { id: 'nf_1', status: 'cancelled', cancelado_em: '2026-11-17T10:20:07-03:00' } };
+  comEvento(xmlEventoSandbox());
+  const b = banco(notaSv());
+  const r = await cancelarNota(b.deps, 'n1', 'Cliente desistiu da compra antes', 't');
+  assert(r.ok, JSON.stringify(r));
+  const n = b.nota();
+  assertEquals(n.status, 'cancelada');
+  assertEquals(n.cancelada_em, '2026-11-17T13:20:00.000Z');
+  assertEquals(n.protocolo_cancelamento, null);
+  assertEquals(n.protocolo, PROT_AUT);
+  assertStringIncludes(String(b.arquivos.get(n.xml_cancelamento_path)), '<procEventoNFe');
+  assertEquals(posts(), 1);
+  sóOrigemApi();
+});
+
+Deno.test('Sandbox: sem dhRegEvento no simplificado → sem data inventada (nem relógio local)', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEventoSandbox({ dh: null }));
+  const b = banco(notaSv());
+  const r = await consultarNota(b.deps, 'n1', 't');
+  assert(r.ok);
+  assertEquals(b.nota().cancelada_em, null);
+  assertStringIncludes(((r as any).pendencias as string[]).join(' '), 'Evento sem dhRegEvento válido.');
+});
+
+Deno.test('Produção (chave não sk_test_): XML simplificado nunca é aceito — nada baixado, nada gravado', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEventoSandbox());
+  const b = banco(notaSv());
+  Deno.env.set('SYSVELOX_API_KEY', 'sk_live_PROIBIDA');
+  try {
+    await consultarNota(b.deps, 'n1', 't');
+    assertEquals(sv.reqs.length, 0);                                       // trava de chave: nem chega na SysVelox
+    assertEquals(b.nota().status, 'autorizada');
+    assertEquals(b.nota().xml_cancelamento_path, null);
+    assertEquals(b.updates.length, 0);
+  } finally { Deno.env.set('SYSVELOX_API_KEY', 'sk_test_LOCAL'); }
+});
+
+Deno.test('Lote 17: log [DIAG-LOTE17] removido — o fluxo não imprime XML nenhum', async () => {
   const linhas: string[] = [];
   const original = console.log;
   console.log = (...a: unknown[]) => { linhas.push(a.map(String).join(' ')); };
-  return Promise.resolve().then(fn).then(() => linhas, (e) => { throw e; }).finally(() => { console.log = original; });
-}
-
-Deno.test('DIAG-LOTE17: com sk_test_ imprime o XML bruto ANTES da validação (inclusive o recusado), sem mudar o resultado', async () => {
-  resetSv();
-  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
-  const xmlRecusado = xmlEvento({ desc: 'Cancelamento de NF-e' });          // descEvento fora do padrão
-  comEvento(xmlRecusado);
-  const b = banco(notaSv());
-  const linhas = await capturarLog(() => consultarNota(b.deps, 'n1', 't'));
-  const diag = linhas.filter((l) => l.startsWith('[DIAG-LOTE17]'));
-  assertEquals(diag.length, 1);
-  assertStringIncludes(diag[0], 'nota nf_1');
-  assertStringIncludes(diag[0], xmlRecusado);                                // XML completo, byte a byte
-  assert(!diag[0].includes('sk_test'), 'a chave não pode aparecer no log');
-  assertEquals(b.nota().protocolo_cancelamento, null);                       // validação inalterada: continua recusando
-  assertEquals(b.nota().xml_cancelamento_path, null);
-});
-
-Deno.test('DIAG-LOTE17: sem chave sk_test_ não imprime nada; XML grande sai em partes sem perder conteúdo', async () => {
-  const xml = 'A'.repeat(9001);
-  Deno.env.set('SYSVELOX_API_KEY', 'sk_live_PROIBIDA');
-  try { assertEquals((await capturarLog(() => diagLote17('nf_x', xml))).length, 0); }
-  finally { Deno.env.set('SYSVELOX_API_KEY', 'sk_test_LOCAL'); }
-  const linhas = await capturarLog(() => diagLote17('nf_x', xml));
-  assertEquals(linhas.length, 3);
-  const juntado = linhas.map((l) => l.split('caracteres):\n')[1]).join('');
-  assertEquals(juntado, xml);
+  try {
+    resetSv();
+    sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() }; comEvento(xmlEventoSandbox());
+    await consultarNota(banco(notaSv()).deps, 'n1', 't');
+  } finally { console.log = original; }
+  assertEquals(linhas.filter((l) => l.includes('DIAG') || l.includes('<procEventoNFe')).length, 0);
+  assertEquals('diagLote17' in __teste, false);
 });

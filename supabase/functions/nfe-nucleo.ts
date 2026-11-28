@@ -247,12 +247,23 @@ export function ehXmlNfeDaChave(xml: unknown, chave: string | null | undefined):
 // ------------------------------------------------------------
 // 4) Validação do XML do EVENTO DE CANCELAMENTO (procEventoNFe)
 // ------------------------------------------------------------
+// Dois layouts:
+//  • 'oficial' — evento/infEvento/detEvento/{descEvento,nProt} + retEvento/infEvento/nProt.
+//    É o ÚNICO aceito fora do sandbox (regras de sempre, nada afrouxado).
+//  • 'sandbox_simplificado' — o que o SANDBOX da SysVelox devolve hoje (XML real capturado
+//    em 28/11/2026 pelo [DIAG-LOTE17]): descEvento e nProt direto sob evento/infEvento, sem
+//    detEvento, sem cOrgao/tpAmb/dhEvento/nSeqEvento/verEvento; o retEvento traz cStat,
+//    xMotivo, chNFe e dhRegEvento, mas NÃO traz nProt. O nProt sob evento/infEvento é o
+//    protocolo de AUTORIZAÇÃO (conferido: igual ao da nota) — nunca é usado como protocolo
+//    do cancelamento. Só aceito com opcoes.sandbox = true (chave sk_test_, decidido em nfe.ts).
+//    Sem nProt no retEvento → protocolo do cancelamento fica null (pendência, nada inventado).
 export type EvidenciaCancelamento = {
-  chave: string; protocolo: string; cStat: string; data: DataFiscal | null;
+  chave: string; protocolo: string | null; cStat: string; data: DataFiscal | null;
   protocolo_autorizacao: string; tpAmb: string | null; fonte: 'retEvento';
+  layout: 'oficial' | 'sandbox_simplificado';
 };
 export function validarXmlEventoCancelamento(
-  xml: unknown, chaveEsperada: string, opcoes: { protocoloAutorizacao?: string | null; simulacao?: boolean } = {},
+  xml: unknown, chaveEsperada: string, opcoes: { protocoloAutorizacao?: string | null; simulacao?: boolean; sandbox?: boolean } = {},
 ): Validacao<EvidenciaCancelamento> {
   let raiz: NoXml;
   try { raiz = parseXmlSeguro(String(xml ?? '')); } catch (e) { return { ok: false, motivo: 'XML inválido: ' + (e as Error).message }; }
@@ -275,9 +286,13 @@ export function validarXmlEventoCancelamento(
   if (chave !== chaveEsperada) return { ok: false, motivo: 'Chave do evento diferente da chave da nota.' };
   const id = String(inf.attrs.Id || '');
   if (id && !id.startsWith('ID110111' + chave)) return { ok: false, motivo: 'Id do evento não confere com cancelamento desta chave.' };
-  const desc = (txt(inf, 'detEvento', 'descEvento') || '').toLowerCase();
-  if (desc !== 'cancelamento') return { ok: false, motivo: 'detEvento não descreve cancelamento.' };
-  const protAut = txt(inf, 'detEvento', 'nProt') || '';
+  const temDet = filhosNomeados(inf, 'detEvento').length > 0;
+  if (!temDet && !opcoes.sandbox) return { ok: false, motivo: 'Evento sem detEvento (layout simplificado só é aceito no sandbox, com chave sk_test_).' };
+  const layout: EvidenciaCancelamento['layout'] = temDet ? 'oficial' : 'sandbox_simplificado';
+  const base = temDet ? ['detEvento'] : [];
+  const desc = (txt(inf, ...base, 'descEvento') || '').toLowerCase();
+  if (desc !== 'cancelamento') return { ok: false, motivo: temDet ? 'detEvento não descreve cancelamento.' : 'descEvento não descreve cancelamento.' };
+  const protAut = txt(inf, ...base, 'nProt') || '';
   if (opcoes.protocoloAutorizacao && protAut !== opcoes.protocoloAutorizacao) {
     return { ok: false, motivo: 'Protocolo de autorização citado no evento diferente do da nota.' };
   }
@@ -290,13 +305,17 @@ export function validarXmlEventoCancelamento(
     return { ok: false, motivo: `Evento não aceito pela SEFAZ (cStat ${cStat || 'vazio'}${txt(ret, 'xMotivo') ? ' — ' + txt(ret, 'xMotivo') : ''}).` };
   }
   const protocolo = txt(ret, 'nProt') || '';
-  const protOk = opcoes.simulacao ? /^SIMCANC\d+$/.test(protocolo) : /^\d{15}$/.test(protocolo);
-  if (!protOk) return { ok: false, motivo: 'Protocolo do evento ausente ou fora do formato.' };
-  if (protocolo === protAut) return { ok: false, motivo: 'Protocolo do evento igual ao da autorização.' };
+  // layout simplificado do sandbox sem nProt no retorno: sem protocolo de cancelamento (não é inventado)
+  const semProtocolo = layout === 'sandbox_simplificado' && protocolo === '';
+  if (!semProtocolo) {
+    const protOk = opcoes.simulacao ? /^SIMCANC\d+$/.test(protocolo) : /^\d{15}$/.test(protocolo);
+    if (!protOk) return { ok: false, motivo: 'Protocolo do evento ausente ou fora do formato.' };
+    if (protocolo === protAut) return { ok: false, motivo: 'Protocolo do evento igual ao da autorização.' };
+  }
   return {
     ok: true,
-    valor: { chave, protocolo, cStat, data: parseDataHoraFiscal(txt(ret, 'dhRegEvento')), protocolo_autorizacao: protAut,
-      tpAmb: txt(ret, 'tpAmb') ?? null, fonte: 'retEvento' },
+    valor: { chave, protocolo: semProtocolo ? null : protocolo, cStat, data: parseDataHoraFiscal(txt(ret, 'dhRegEvento')),
+      protocolo_autorizacao: protAut, tpAmb: txt(ret, 'tpAmb') ?? null, fonte: 'retEvento', layout },
   };
 }
 
@@ -499,6 +518,7 @@ const MAX_EVENTOS_TENTADOS = 10;
 
 export async function buscarEventoCancelamento(
   listaResposta: unknown, baixar: (url: URL) => Promise<string>, chave: string, protocoloAutorizacao: string | null,
+  opcoes: { sandbox?: boolean } = {},   // sandbox = chave sk_test_ (aceita também o layout simplificado do sandbox)
 ): Promise<DadosCancelamento> {
   const itens = itensDaLista(listaResposta);
   if (!itens.length) return { falha_documento: `Lista de eventos sem itens (formato recebido: ${formatoResposta(listaResposta)}).` };
@@ -515,7 +535,7 @@ export async function buscarEventoCancelamento(
     let xml: string;
     try { xml = await baixar(vu.url); }
     catch (e) { notas.push('Falha ao baixar XML do evento: ' + (e as Error).message); continue; }
-    const v = validarXmlEventoCancelamento(xml, chave, { protocoloAutorizacao });
+    const v = validarXmlEventoCancelamento(xml, chave, { protocoloAutorizacao, sandbox: !!opcoes.sandbox });
     if (v.ok) return { evidencia: v.valor, xml };
     notas.push('XML recusado: ' + v.motivo);
   }
@@ -589,8 +609,8 @@ export function camposCancelamento(nota: Nota, dados: DadosCancelamento | undefi
     return d.instante;
   };
   // protocolo do cancelamento: só do retEvento validado; nunca sobrescreve
-  if (ev && !nota.protocolo_cancelamento) upd.protocolo_cancelamento = ev.protocolo;
-  else if (ev && nota.protocolo_cancelamento !== ev.protocolo) {
+  if (ev?.protocolo && !nota.protocolo_cancelamento) upd.protocolo_cancelamento = ev.protocolo;
+  else if (ev?.protocolo && nota.protocolo_cancelamento !== ev.protocolo) {
     pend.push('Protocolo do cancelamento no XML diferente do já gravado — mantido o gravado.');
     detalhe.protocolo_divergente = ev.protocolo;
   }
@@ -619,7 +639,12 @@ export function camposCancelamento(nota: Nota, dados: DadosCancelamento | undefi
   if (!ev && dados?.falha_documento) { pend.push('XML do evento: ' + dados.falha_documento); detalhe.falha_documento = dados.falha_documento; }
   const final = { ...nota, ...upd, ...(arquivo ? { xml_cancelamento_path: arquivo.caminho } : {}), status: 'cancelada' };
   for (const p of pendenciasDocumentais(final)) if (!pend.includes(p)) pend.push(p);
-  if (ev) detalhe.protocolo_cancelamento = ev.protocolo;
+  if (ev?.protocolo) detalhe.protocolo_cancelamento = ev.protocolo;
+  if (ev) detalhe.layout_evento = ev.layout;
+  if (ev && !ev.protocolo && !nota.protocolo_cancelamento) {
+    const p = 'Protocolo do cancelamento não informado no XML do evento (layout simplificado do sandbox, retEvento sem nProt).';
+    if (!pend.includes(p)) pend.push(p);
+  }
   return { upd, arquivo, pendencias: pend, detalhe };
 }
 
