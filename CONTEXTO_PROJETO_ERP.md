@@ -1111,6 +1111,13 @@ caso das 227 caixas 30x12,3x8 em 08/10).
   R$ 1.347,73; 1 estornado). Fechou centavo a centavo com o repasse da Shopee.
 - Tela: Shopee entrou no filtro/gráfico de Contas a receber (`CR_CANAIS`);
   tooltips de líquido com rótulos da Shopee; tag "após entrega" nos aguardando.
+- **Lote 16b (28/11)**: o `dashboard_gerencial` (Lote 13, feito antes da fase 2)
+  tratava Shopee como "sem líquido" — aviso "pedidos sem valor líquido" e lucro
+  Shopee zerado. Corrigido (`sql/2026-11-28_lote16b_dashboard_liquido_shopee.sql`):
+  Shopee usa a mesma regra do ML. Nov/2026: Shopee R$ 5.621,30 → líquido
+  R$ 4.045,90. ML/físico conferidos iguais antes/depois.
+- Pendente (dono): SKU **KIT8ROLO127** chegou da Shopee e não existe no ERP
+  (só KIT8ROLO200) — 3 pedidos sem produto/custo em 26–27/11.
 
 **Status (2026-11-09): LOJA REAL NO AR.** Go Live aprovado (Live Partner_id
 2051877; **Live Key vence em 03/05/2027** — gerar outra no Console antes disso e
