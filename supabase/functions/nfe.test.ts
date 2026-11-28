@@ -90,7 +90,7 @@ async function mockFetch(input: RequestInfo | URL, init?: RequestInit, saltos = 
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => mockFetch(input, init)) as typeof fetch;
 
 const { __teste } = await import('./nfe.ts');
-const { provedorSimulacao, provedorSysVelox } = __teste;
+const { provedorSimulacao, provedorSysVelox, diagLote17 } = __teste;
 
 // ---------- fixtures ----------
 const CHAVE = '35261112345678000199550030000001231123456780';
@@ -899,4 +899,41 @@ Deno.test('Evento: evento que cita OUTRO protocolo de autorização é recusado 
     assertEquals(b.nota().xml_cancelamento_path, null);
     assertStringIncludes(((r as any).pendencias as string[]).join(' '), 'Protocolo de autorização citado no evento diferente');
   }
+});
+
+// ============================================================
+// [DIAG-LOTE17] — log temporário do XML bruto do evento (só com chave sk_test_)
+// ============================================================
+function capturarLog<T>(fn: () => Promise<T> | T): Promise<string[]> {
+  const linhas: string[] = [];
+  const original = console.log;
+  console.log = (...a: unknown[]) => { linhas.push(a.map(String).join(' ')); };
+  return Promise.resolve().then(fn).then(() => linhas, (e) => { throw e; }).finally(() => { console.log = original; });
+}
+
+Deno.test('DIAG-LOTE17: com sk_test_ imprime o XML bruto ANTES da validação (inclusive o recusado), sem mudar o resultado', async () => {
+  resetSv();
+  sv.doc = docSv('cancelled'); sv.xml = { status: 200, text: xmlAut() };
+  const xmlRecusado = xmlEvento({ desc: 'Cancelamento de NF-e' });          // descEvento fora do padrão
+  comEvento(xmlRecusado);
+  const b = banco(notaSv());
+  const linhas = await capturarLog(() => consultarNota(b.deps, 'n1', 't'));
+  const diag = linhas.filter((l) => l.startsWith('[DIAG-LOTE17]'));
+  assertEquals(diag.length, 1);
+  assertStringIncludes(diag[0], 'nota nf_1');
+  assertStringIncludes(diag[0], xmlRecusado);                                // XML completo, byte a byte
+  assert(!diag[0].includes('sk_test'), 'a chave não pode aparecer no log');
+  assertEquals(b.nota().protocolo_cancelamento, null);                       // validação inalterada: continua recusando
+  assertEquals(b.nota().xml_cancelamento_path, null);
+});
+
+Deno.test('DIAG-LOTE17: sem chave sk_test_ não imprime nada; XML grande sai em partes sem perder conteúdo', async () => {
+  const xml = 'A'.repeat(9001);
+  Deno.env.set('SYSVELOX_API_KEY', 'sk_live_PROIBIDA');
+  try { assertEquals((await capturarLog(() => diagLote17('nf_x', xml))).length, 0); }
+  finally { Deno.env.set('SYSVELOX_API_KEY', 'sk_test_LOCAL'); }
+  const linhas = await capturarLog(() => diagLote17('nf_x', xml));
+  assertEquals(linhas.length, 3);
+  const juntado = linhas.map((l) => l.split('caracteres):\n')[1]).join('');
+  assertEquals(juntado, xml);
 });

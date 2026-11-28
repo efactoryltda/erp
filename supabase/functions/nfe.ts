@@ -469,10 +469,27 @@ async function svEventoCancelamento(id: string, chave: string, protocoloAut: str
   try { lista = await svJson(`/v1/notas/${encodeURIComponent(id)}/eventos`, { redirect: 'manual' }); }
   catch (e) { return { eventoErro: 'Lista de eventos indisponível: ' + msgErro(e) }; }
   const baixar = async (u: URL) => {
-    try { return await (await svFetch(u.pathname + u.search, { aceitar: 'application/xml', redirect: 'manual' })).text(); }
+    let xml: string;
+    try { xml = await (await svFetch(u.pathname + u.search, { aceitar: 'application/xml', redirect: 'manual' })).text(); }
     catch (e) { throw new Error(msgErro(e)); }
+    diagLote17(id, xml);                       // TEMPORÁRIO (diagnóstico do descEvento) — antes da validação
+    return xml;
   };
   return { evento: await buscarEventoCancelamento(lista, baixar, chave, protocoloAut) };
+}
+
+// [DIAG-LOTE17] TEMPORÁRIO — REMOVER depois do diagnóstico do descEvento no sandbox.
+// Imprime no log da função o XML bruto de cada evento baixado da SysVelox, ANTES da validação.
+// Só roda com chave de TESTE (sk_test_); com qualquer outra chave não imprime nada.
+// Partes de até 4000 caracteres, para o log não cortar o conteúdo.
+function diagLote17(id: string, xml: string) {
+  if (!(Deno.env.get('SYSVELOX_API_KEY') || '').startsWith('sk_test_')) return;
+  const texto = String(xml ?? '');
+  const partes = Math.max(1, Math.ceil(texto.length / 4000));
+  for (let i = 0; i < partes; i++) {
+    console.log(`[DIAG-LOTE17] nota ${id} — XML do evento, parte ${i + 1}/${partes} (${texto.length} caracteres):\n`
+      + texto.slice(i * 4000, (i + 1) * 4000));
+  }
 }
 
 // Consulta a cada 2 s até sair de "processando" (limite ~40 s nesta chamada)
@@ -722,7 +739,7 @@ async function limparSimulacao(usuario: string) {
 }
 
 // Só para os testes locais (nfe.test.ts) — não muda o comportamento da função.
-export const __teste = { provedorSimulacao, provedorSysVelox };
+export const __teste = { provedorSimulacao, provedorSysVelox, diagLote17 };
 
 // ------------------------------------------------------------
 Deno.serve(async (req) => {
