@@ -20,9 +20,10 @@
 //   • simulacao — não sai do ERP; XML marcado "SEM VALOR FISCAL".
 //   • sysvelox  — SysVelox Fiscal API (https://api.sysvelox.com).
 //     Segredos (Supabase → Edge Functions → Secrets, NUNCA no código):
-//       SYSVELOX_API_KEY     chave sk_test_... (sandbox / homologação)
+//       SYSVELOX_API_KEY     chave sk_test_... (sandbox) ou sk_live_... (produção)
 //       SYSVELOX_COMPANY_ID  UUID da empresa (Minha conta → Empresas)
-//     Por segurança esta versão só aceita chave de TESTE (sk_test_).
+//     A chave decide o ambiente (sk_test_ = sandbox, sk_live_ = SEFAZ). O ERP exige que ela
+//     seja do mesmo ambiente da configuração/nota; o "Testar SysVelox" só roda com sk_test_.
 //     Valores sempre em CENTAVOS inteiros; Idempotency-Key estável por nota.
 // ============================================================
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -241,11 +242,24 @@ class ErroSysVelox extends Error {
 function svChave(): string {
   const k = Deno.env.get('SYSVELOX_API_KEY') || '';
   if (!k) throw new Error('Falta o segredo SYSVELOX_API_KEY no Supabase (Edge Functions → Secrets).');
-  if (!k.startsWith('sk_test_')) {
-    // regra combinada: até o teste em homologação ser aprovado, só chave de TESTE
-    throw new Error('A chave da SysVelox configurada não é de teste (sk_test_). Por segurança o ERP ainda não usa chave de produção.');
+  if (!k.startsWith('sk_test_') && !k.startsWith('sk_live_')) {
+    throw new Error('A chave da SysVelox no Supabase não é reconhecida (precisa começar com sk_test_ ou sk_live_).');
   }
   return k;
+}
+// Ambiente da chave em uso: a SysVelox decide o ambiente PELA CHAVE (sk_test_ = sandbox, sk_live_ = produção/SEFAZ)
+function svAmbienteChave(): 'homologacao' | 'producao' {
+  svChave();
+  return (Deno.env.get('SYSVELOX_API_KEY') || '').startsWith('sk_live_') ? 'producao' : 'homologacao';
+}
+const NOME_AMB: Record<string, string> = { homologacao: 'TESTE (sandbox)', producao: 'PRODUÇÃO' };
+// Trava: a chave tem que ser do MESMO ambiente da nota/configuração — senão nada é enviado.
+// Evita, por exemplo, que uma nota "de teste" saia na SEFAZ de verdade com a chave de produção.
+function svExigirAmbiente(ambiente: string): void {
+  const daChave = svAmbienteChave();
+  if (ambiente !== daChave) {
+    throw new Error(`A chave da SysVelox no Supabase é de ${NOME_AMB[daChave]}, mas ${ambiente === 'producao' || ambiente === 'homologacao' ? 'o ERP está em ' + NOME_AMB[ambiente] : 'esta nota é de ' + ambiente}. Nada foi enviado — deixe os dois iguais (Notas fiscais → Configuração, ou o secret SYSVELOX_API_KEY).`);
+  }
 }
 // Chave em uso é de TESTE (sandbox)? Só isso libera o layout simplificado do evento de cancelamento.
 function svSandbox(): boolean {
@@ -371,7 +385,7 @@ async function svStatusEmpresa() {
   return {
     c, emp,
     status: {
-      ok: true, razao_social: emp.razao_social ?? null, cnpj: emp.cnpj ?? c.cnpj,
+      ok: true, ambiente_chave: svAmbienteChave(), razao_social: emp.razao_social ?? null, cnpj: emp.cnpj ?? c.cnpj,
       serie_sysvelox: emp.serie_nfe ?? null, serie_erp: Number(c.serie),
       bate: Number(emp.serie_nfe) === Number(c.serie), numeracao,
     },
@@ -507,6 +521,7 @@ async function svConferirEmpresa(nota: Nota) {
 const provedorSysVelox: Provedor = {
   async emitir(nota) {
     const chaveIdem = `erp-nfe-${nota.id}-${nota.idem_rodada || 1}`;
+    svExigirAmbiente(nota.ambiente);          // lança antes de qualquer chamada: nada é enviado
     try {
       await svConferirEmpresa(nota);
       const r = await svJson('/v1/nfe', { method: 'POST', body: JSON.stringify(corpoNfeSysVelox(nota.dados)), idempotencia: chaveIdem });
@@ -529,6 +544,7 @@ const provedorSysVelox: Provedor = {
   },
   async consultar(nota) {
     if (!nota.provedor_ref) return { status: 'indeterminado', motivo: 'Nota sem referência na SysVelox — nada foi alterado.' };
+    try { svExigirAmbiente(nota.ambiente); } catch (e) { return { status: 'indeterminado', motivo: (e as Error).message }; }
     if (nota.status === 'processando') return await svAcompanhar(nota.provedor_ref, nota);
     // autorizada / cancelando / cancelada: uma leitura só (sem emitir, sem pedir cancelamento)
     return await svResultado(nota.provedor_ref, nota, { xml: true, pdf: nota.status === 'autorizada' && !nota.pdf_path });
@@ -545,7 +561,7 @@ const provedorSysVelox: Provedor = {
   },
   async cancelar(nota, justificativa): Promise<ResultadoCancelamento> {
     if (!nota.provedor_ref) return { desfecho: 'recusado', motivo: 'Nota sem referência na SysVelox.' };
-    try { svChave(); } catch (e) { return { desfecho: 'recusado', motivo: (e as Error).message }; }   // nada foi enviado
+    try { svExigirAmbiente(nota.ambiente); } catch (e) { return { desfecho: 'recusado', motivo: (e as Error).message }; }   // nada foi enviado
     let corpo: any;
     try {
       corpo = await svJson(`/v1/notas/${encodeURIComponent(nota.provedor_ref)}/cancelamento`, {
@@ -571,7 +587,11 @@ async function testeSysVelox(usuario: string) {
   const { data: c } = await supabase.from('fiscal_config').select('*').eq('id', 1).single();
   const passos: string[] = [];
   try {
-    svChave(); svEmpresa();
+    svEmpresa();
+    if (svAmbienteChave() !== 'homologacao') {
+      // com sk_live_ esta nota iria para a SEFAZ de verdade (com valor fiscal) — o teste só roda no sandbox
+      throw new Error('A chave da SysVelox no Supabase é de PRODUÇÃO. O teste emitiria uma nota REAL, então não roda — use uma venda de verdade com o botão "Emitir NF-e".');
+    }
     passos.push('Chave de TESTE e id da empresa encontrados nos segredos.');
     const emp = await svJson(`/v1/empresas/${c.cnpj}`);
     const serieSv = emp.serie_nfe ?? emp?.empresa?.serie_nfe;
@@ -669,6 +689,11 @@ async function aplicarResultado(nota: Nota, r: ResultadoEmissao, usuario: string
 // Ações
 // ------------------------------------------------------------
 async function emitir(pedido_id: string, usuario: string) {
+  // trava antes de registrar qualquer coisa: com SysVelox, a chave tem que ser do ambiente configurado
+  const { data: cfg } = await supabase.from('fiscal_config').select('ambiente, provedor').eq('id', 1).single();
+  if (cfg?.provedor === 'sysvelox') {
+    try { svExigirAmbiente(cfg.ambiente); } catch (e) { return { ok: false, erro: (e as Error).message }; }
+  }
   const { data: reg, error } = await supabase.rpc('nfe_registrar_tentativa', { p_pedido_id: pedido_id, p_usuario: usuario });
   if (error) return { ok: false, erro: error.message };
   if (!reg.ok) return { ok: false, pendencias: reg.pendencias };

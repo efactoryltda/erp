@@ -1276,7 +1276,7 @@
             <select id="nfe-c-modo">
               <option value="simulacao|simulacao">Simulação dentro do ERP (sem SEFAZ, sem valor fiscal)</option>
               <option value="homologacao|sysvelox">SysVelox — TESTE / sandbox (sem valor fiscal)</option>
-              <option value="producao|sysvelox" disabled>SysVelox — PRODUÇÃO (libera depois do teste + certificado)</option>
+              <option value="producao|sysvelox">SysVelox — PRODUÇÃO (notas reais, com valor fiscal)</option>
             </select></div>
           <div class="field"><label for="nfe-c-serie">Série</label><input type="number" id="nfe-c-serie" min="0" max="999" style="width:80px;"></div>
         </form>
@@ -1285,7 +1285,7 @@
         <p class="muted" style="font-size:12px;" id="nfe-num-ajuda"></p>
         <div class="nfe-sv-box" id="nfe-sv-box">
           <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-            <strong style="font-size:14px;">Na SysVelox (chave de teste)</strong>
+            <strong style="font-size:14px;" id="nfe-sv-titulo">Na SysVelox</strong>
             <button type="button" class="secondary" id="nfe-sv-consultar">Consultar série e numeração na SysVelox</button>
             <button type="button" id="nfe-sv-usar-serie" hidden>Usar a série do ERP na SysVelox</button>
           </div>
@@ -6614,9 +6614,13 @@ async function salvarNfeConfig(){
   if (!/^6\d{3}$/.test(upd.cfop_padrao_fora_uf)) erros.push('CFOP fora de SP começa com 6 e tem 4 dígitos (ex: 6102).');
   if (!/^\d{3}$/.test(upd.csosn_padrao)) erros.push('CSOSN tem 3 dígitos (ex: 102).');
   if (!/^\d{2}$/.test(upd.cst_pis_padrao) || !/^\d{2}$/.test(upd.cst_cofins_padrao)) erros.push('CST de PIS e de COFINS têm 2 dígitos (o Tiny usa 99).');
-  if (upd.ambiente === 'producao') erros.push('Produção ainda não está liberada.');
   if (!Number.isInteger(upd.serie) || upd.serie < 0 || upd.serie > 999) erros.push('Série entre 0 e 999.');
   if (erros.length) { msgNfe('nfe-c-msg', '❌ ' + erros.map(esc).join('<br>❌ '), 'erro'); return; }
+  if (upd.ambiente === 'producao' && nfeConfig.ambiente !== 'producao' &&
+      !confirm('Passar para PRODUÇÃO?\n\nA partir daqui, o botão "Emitir NF-e" envia a nota REAL para a SEFAZ, com valor fiscal.\n'
+        + 'Só funciona com a chave sk_live_ no Supabase, e cada produto precisa estar marcado como "Fiscal conferido pelo contador".')) return;
+  if (nfeConfig.ambiente === 'producao' && upd.ambiente !== 'producao' &&
+      !confirm('Sair de PRODUÇÃO? As próximas notas não terão valor fiscal (e com a chave de produção no Supabase, o modo TESTE fica bloqueado).')) return;
   if (upd.serie !== Number(nfeConfig.serie) &&
       !confirm(`Mudar a série de ${nfeConfig.serie} para ${upd.serie}?\n\nCada série tem numeração própria. Só mude se o contador orientou (lembre: a série 1 era do Tiny e a 2 é do Mercado Livre).`)) return;
   const btn = document.getElementById('nfe-c-salvar');
@@ -6647,6 +6651,8 @@ async function ajustarNumeracaoNfe(ambiente, serie, atual){
 function renderStatusSysVelox(r){
   const btn = document.getElementById('nfe-sv-usar-serie');
   if (!r || !r.ok) { btn.hidden = true; msgNfe('nfe-sv-res', '❌ ' + esc((r && r.erro) || 'Sem resposta da SysVelox.'), 'erro'); return; }
+  const tit = document.getElementById('nfe-sv-titulo');
+  if (tit) tit.textContent = r.ambiente_chave === 'producao' ? 'Na SysVelox (chave de PRODUÇÃO)' : r.ambiente_chave === 'homologacao' ? 'Na SysVelox (chave de teste)' : 'Na SysVelox';
   const emUso = Number(r.serie_sysvelox);
   const num = (r.numeracao || []).slice();
   if (Number.isInteger(emUso) && !num.some(n => Number(n.serie) === emUso)) num.push({ serie: emUso, ambiente: null, ultimo_numero: 0 });

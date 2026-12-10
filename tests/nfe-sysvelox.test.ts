@@ -76,7 +76,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
   // ---------- SysVelox ----------
   if (u.host === 'api.sysvelox.com') {
-    assert((headers.get('authorization') || '').startsWith('Bearer sk_test_'), 'sempre chave de teste');
+    assert(/^Bearer sk_(test|live)_/.test(headers.get('authorization') || ''), 'chave reconhecida');
     if (u.pathname === `/v1/empresas/${CNPJ}` && metodo === 'GET') return json(empresa);
     if (u.pathname === `/v1/empresas/${CNPJ}` && metodo === 'PUT') {
       if (putEmpresaStatus !== 200) return json({ error: { code: 'FORBIDDEN_ENVIRONMENT', message: 'Chave de teste não grava isso.' } }, putEmpresaStatus);
@@ -206,3 +206,63 @@ Deno.test('teste SysVelox: sem aviso de série quando bate', async () => {
   const r = await chamar({ acao: 'teste_sysvelox' });
   assert(!r.passos.some((p: string) => p.includes('Série diferente')));
 });
+
+// ---------------- Lote 18: chave de produção (sk_live_) ----------------
+function comChave(k: string, fn: () => Promise<void>) {
+  return async () => { const antes = Deno.env.get('SYSVELOX_API_KEY')!; Deno.env.set('SYSVELOX_API_KEY', k);
+    try { await fn(); } finally { Deno.env.set('SYSVELOX_API_KEY', antes); } };
+}
+const rpcs = () => chamadas.filter((c) => c.url.includes('/rest/v1/rpc/nfe_registrar_tentativa'));
+
+Deno.test('produção: chave LIVE com ERP em TESTE → recusa antes de registrar ou enviar', comChave('sk_live_falsa', async () => {
+  reset(); empresa.serie_nfe = 3;
+  const r = await chamar({ acao: 'emitir', pedido_id: 'p1' });
+  assertEquals(r.ok, false);
+  assert(String(r.erro).includes('PRODUÇÃO') && String(r.erro).includes('Nada foi enviado'), r.erro);
+  assertEquals(rpcs().length, 0, 'não registra tentativa');
+  assertEquals(sv('POST', '/v1/nfe').length, 0, 'não envia nota');
+}));
+
+Deno.test('produção: chave de TESTE com ERP em PRODUÇÃO → recusa', async () => {
+  reset(); empresa.serie_nfe = 3; cfg.ambiente = 'producao';
+  const r = await chamar({ acao: 'emitir', pedido_id: 'p1' });
+  assertEquals(r.ok, false);
+  assert(String(r.erro).includes('TESTE'), r.erro);
+  assertEquals(sv('POST', '/v1/nfe').length, 0);
+});
+
+Deno.test('produção: chave LIVE + ERP em PRODUÇÃO → emite', comChave('sk_live_falsa', async () => {
+  reset(); empresa.serie_nfe = 3; cfg.ambiente = 'producao'; nota.ambiente = 'producao';
+  const r = await chamar({ acao: 'emitir', pedido_id: 'p1' });
+  assertEquals(r.ok, true, JSON.stringify(r));
+  assertEquals(sv('POST', '/v1/nfe').length, 1);
+  assert(sv('POST', '/v1/nfe')[0].headers!.get('authorization')!.startsWith('Bearer sk_live_'));
+}));
+
+Deno.test('produção: nota de TESTE antiga não é enviada com chave LIVE (defesa no provedor)', comChave('sk_live_falsa', async () => {
+  reset(); empresa.serie_nfe = 3; cfg.ambiente = 'producao'; nota.ambiente = 'homologacao';
+  const r = await chamar({ acao: 'emitir', pedido_id: 'p1' });
+  assertEquals(r.ok, false);
+  assertEquals(sv('POST', '/v1/nfe').length, 0);
+}));
+
+Deno.test('produção: "Testar SysVelox" NÃO roda com chave LIVE (seria nota real)', comChave('sk_live_falsa', async () => {
+  reset(); empresa.serie_nfe = 3;
+  const r = await chamar({ acao: 'teste_sysvelox' });
+  assertEquals(r.ok, false);
+  assert(r.passos.some((p: string) => p.includes('PRODUÇÃO')), r.passos.join('|'));
+  assertEquals(sv('POST', '/v1/nfe').length, 0);
+}));
+
+Deno.test('chave desconhecida → recusa tudo', comChave('chave_qualquer', async () => {
+  reset(); empresa.serie_nfe = 3;
+  const r = await chamar({ acao: 'emitir', pedido_id: 'p1' });
+  assertEquals(r.ok, false);
+  assertEquals(sv('POST', '/v1/nfe').length, 0);
+}));
+
+Deno.test('status informa o ambiente da chave', comChave('sk_live_falsa', async () => {
+  reset();
+  const r = await chamar({ acao: 'sysvelox_status' });
+  assertEquals(r.ambiente_chave, 'producao');
+}));
