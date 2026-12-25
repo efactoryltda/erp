@@ -1,6 +1,6 @@
 -- ============================================================
 -- ERP E-Factory — LOTE 21a — Origem do custo + histórico de custo (25/12/2026)
--- STATUS: NÃO APLICADA EM PRODUÇÃO (aguarda OK do JG).
+-- STATUS: aplicada em produção em 25/12/2026 (12:51, Brasília), com OK do JG.
 -- Ordem: 21a → 21b → 21c (banco) e só depois index.html / preview.html.
 --
 --   1. produtos.origem_custo: 'ficha' (deriva dos componentes) ou 'compra_producao'

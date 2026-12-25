@@ -1,6 +1,6 @@
 -- ============================================================
 -- ERP E-Factory — LOTE 21b — Custo congelado na venda (25/12/2026)
--- STATUS: NÃO APLICADA EM PRODUÇÃO (aguarda OK do JG).
+-- STATUS: aplicada em produção em 25/12/2026 (12:52, Brasília), com OK do JG.
 -- Precisa do Lote 21a. Ordem: 21a → 21b → 21c → telas.
 --
 --   1. Cada item vendido grava o custo unitário que valia na DATA DO PEDIDO (qualquer

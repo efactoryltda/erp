@@ -847,7 +847,7 @@ faturamento: o faturamento continua sendo `pedidos_venda.valor_total`.
   (kit = soma dos componentes, todos os níveis, via `vw_custo_ficha`); ficha
   com componente sem custo → SEM CUSTO; sem ficha → `custo_atual` se > 0.
   Era calculado AO VIVO; desde o Lote 21 (25/12/2026) o custo é CONGELADO na venda e a origem do custo é
-  explícita por produto — ver seção "Lote 21" (vale quando o lote estiver aplicado em produção).
+  explícita por produto — ver seção "Lote 21".
   Venda sem custo: aviso na tela e fica fora do lucro, mas soma no valor a
   receber. Lucro = líquido − custo (sem imposto). Pedido com 2+ pagamentos:
   custo dividido pelo bruto de cada pagamento. Aporte/outros: fora do lucro.
@@ -1483,7 +1483,7 @@ pedido real: mapeamento de modalidade de envio Shopee (hoje só Full; resto vira
 
 ## Lote 21 — Reforma de custo: origem, custo congelado na venda e Corrigir OC — 2026-12-25
 
-- **Status: NÃO aplicado em produção** (branch `lote21-reforma-custo`, aguarda OK do JG). Ordem: `sql/2026-12-25_lote21a…`
+- **Status: aplicado em produção em 25/12/2026** (21a 12:51, 21b 12:52, 21c 13:40, Brasília; rodado como SQL direto, por isso não aparece na lista de migrações do Supabase). Ordem: `sql/2026-12-25_lote21a…`
   → `21b…` → `21c…` (banco) e **só depois** `index.html`/`preview.html`. Antes de aplicar: refazer o resumo do carimbo com os dados do dia.
 - **Dois custos por produto**: `produtos.custo_atual` (média de compras/produções ou digitado) e o custo do lucro
   (`vw_custo_unitario`), que segue `produtos.origem_custo`: `ficha` = soma dos componentes; `compra_producao` = `custo_atual`.

@@ -1,6 +1,6 @@
 -- ============================================================
 -- ERP E-Factory — LOTE 21c — Corrigir OC recebida (25/12/2026)
--- STATUS: NÃO APLICADA EM PRODUÇÃO (aguarda OK do JG).
+-- STATUS: aplicada em produção em 25/12/2026 (13:40, Brasília), com OK do JG.
 -- Precisa dos Lotes 21a e 21b. Ordem: 21a → 21b → 21c → telas.
 --
 --   previa_corrigir_ordem_compra(oc, dados)            → mostra tudo e NÃO grava nada
