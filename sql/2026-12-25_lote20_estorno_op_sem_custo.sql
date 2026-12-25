@@ -1,6 +1,6 @@
 -- ============================================================
 -- ERP E-Factory — LOTE 20 — Estorno de OP não mexe em custo (25/12/2026)
--- STATUS: NÃO APLICADA EM PRODUÇÃO (aguarda OK do JG).
+-- STATUS: aplicada em produção em 25/12/2026 (11:32, Brasília), com OK do JG.
 --
 -- Regra do dono: estorno de OP mexe SÓ em quantidades, nunca em custo.
 -- O Lote 8b gravava produtos.custo_atual no estorno ("restaurado"/"recalculado").
@@ -13,7 +13,7 @@
 -- Confere sozinha: se as funções no banco não forem exatamente as do Lote 8b
 -- lidas em produção em 25/12/2026, PARA e nada é aplicado.
 -- Rodar o arquivo INTEIRO de uma vez (tem begin/commit próprios).
--- DEPOIS de aplicar no banco, publicar index.html e preview.html.
+-- Ordem: banco primeiro; index.html e preview.html publicados depois.
 -- DESFAZER: recriar as duas funções com as seções 4 e 5 do Lote 8b.
 -- ============================================================
 begin;

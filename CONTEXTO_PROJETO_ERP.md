@@ -1465,8 +1465,9 @@ pedido real: mapeamento de modalidade de envio Shopee (hoje só Full; resto vira
 
 ## Lote 20 — Estorno de OP não mexe em custo — 2026-12-25
 
-- **Status: NÃO aplicado em produção** (branch `lote20-estorno-op-sem-custo`, aguarda OK do JG).
-  SQL: `sql/2026-12-25_lote20_estorno_op_sem_custo.sql`. Ordem: **banco primeiro**, depois `index.html`/`preview.html`.
+- **Status: aplicada em produção em 25/12/2026** (11:32, Brasília; rodada como SQL direto, por isso não aparece na
+  lista de migrações do Supabase). Conferido: custos, saldos e OPs idênticos antes e depois.
+  SQL: `sql/2026-12-25_lote20_estorno_op_sem_custo.sql`. Telas: `index.html` e `preview.html`.
 - **Regra do dono**: estorno de OP mexe **só em quantidades, nunca em custo**. O Lote 8b gravava
   `produtos.custo_atual` no estorno.
 - **O que mudou**: `estornar_ordem_producao` não faz mais `UPDATE` em `produtos`; `previa_estorno_ordem_producao` não
