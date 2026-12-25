@@ -1491,6 +1491,7 @@ pedido real: mapeamento de modalidade de envio Shopee (hoje só Full; resto vira
   muda a origem para `ficha`; sem ficha volta para `compra_producao`. Com origem `ficha` o banco recusa custo digitado.
 - **`custo_historico`**: toda mudança de `custo_atual` (compra, producao, estorno_compra, digitado), com data, números e usuário.
   O passado foi reconstruído das OCs/OPs (`estimado = true`); as OCs lançadas em 29/09/2026 valem pela data da OC.
+  Exceção decidida pelo JG: CHAPA291416 antes da OC #15 (09/10/2026) vale o preço dessa compra (R$ 0,8504), não os R$ 1,15 do cadastro.
   **Nunca** mudar `custo_atual` por fora sem querer: qualquer UPDATE direto entra como "digitado" e bloqueia o estorno da OC anterior.
 - **Custo congelado**: `pedido_itens.custo_unitario_venda` (+ `custo_composicao`, `custo_data_ref`, `custo_fonte`), gravado por
   trigger em qualquer canal com o custo da DATA DO PEDIDO. Sem custo: fica ao vivo e congela quando existir (`congelar_vendas_pendentes`,

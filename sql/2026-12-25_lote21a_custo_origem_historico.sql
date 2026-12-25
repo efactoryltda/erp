@@ -117,7 +117,7 @@ begin
       from ordens_producao o
      where o.custo_produto_depois is not null and coalesce(o.custo_alterado_pela_op, false);
 
-  for p in select id, coalesce(custo_atual, 0) as custo_atual from produtos order by id loop
+  for p in select id, sku_interno, coalesce(custo_atual, 0) as custo_atual from produtos order by id loop
     v_run := null; v_t := timestamptz '2000-01-01 00:00-03'; v_primeiro := true;
     -- OCs antigas digitadas todas em 29/09/2026: antes disso, vale o preço da última
     -- compra pela DATA DA OC (o custo do cadastro naquela época era só uma estimativa)
@@ -133,7 +133,10 @@ begin
     for e in select *, lead(ant) over (order by t, ordem, item_id) as prox from _ev where produto_id = p.id order by t, ordem, item_id loop
       if v_primeiro then
         if not v_bulk and coalesce(e.ant, 0) > 0 then
-          insert into custo_historico (produto_id, vigente_desde, custo, motivo, estimado) values (p.id, v_t, e.ant, 'inicial', true);
+          -- decisão do JG (25/12/2026): a chapa 29x14x16 tinha R$ 1,15 no cadastro só como estimativa;
+          -- antes da 1ª compra (OC #15, 09/10/2026) vale o preço dessa compra (R$ 0,8504)
+          insert into custo_historico (produto_id, vigente_desde, custo, motivo, estimado)
+            values (p.id, v_t, case when p.sku_interno = 'CHAPA291416' and e.motivo = 'compra' then e.entrada else e.ant end, 'inicial', true);
         end if;
       elsif e.ant is distinct from v_run then   -- mudou sem compra/produção registrada
         insert into custo_historico (produto_id, vigente_desde, custo, custo_anterior, motivo, estimado)
