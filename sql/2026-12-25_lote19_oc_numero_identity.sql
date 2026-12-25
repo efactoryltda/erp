@@ -1,6 +1,6 @@
 -- ============================================================
 -- ERP E-Factory — LOTE 19 — Número da OC só pelo banco (25/12/2026)
--- STATUS: NÃO APLICADA EM PRODUÇÃO (aguarda OK do JG).
+-- STATUS: aplicada em produção em 25/12/2026 (10:57, Brasília), com OK do JG.
 --
 -- Problema: em 15/12/2026 o botão "Nova OC" falhou com número duplicado
 -- (constraint ordens_compra_numero_key). As OCs #21 a #24 tinham sido
@@ -12,7 +12,7 @@
 -- Não altera nenhuma OC, nem a restrição UNIQUE (numero), nem o index.html.
 -- A sequência só avança; nunca volta e nunca reaproveita número.
 --
--- ANTES de aplicar, reler (somente leitura, sem nextval):
+-- Se precisar rodar de novo, reler ANTES (somente leitura, sem nextval):
 --   select last_value, is_called from public.ordens_compra_numero_seq;
 --   select count(*), max(numero) from public.ordens_compra;
 -- Rodar o arquivo INTEIRO de uma vez no SQL Editor (tem begin/commit
