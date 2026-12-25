@@ -4017,15 +4017,8 @@ async function abrirEstornoOrdem(id){
     (volta.length ? `<strong>${esc(TEXTOS.ESTORNO_OP_TITULO_VOLTA)}</strong><ul style="margin:4px 0 10px 18px; padding:0;">${volta.map(linha).join('')}</ul>` : '') +
     (sai.length ? `<strong>${esc(TEXTOS.ESTORNO_OP_TITULO_SAI)}</strong><ul style="margin:4px 0 10px 18px; padding:0;">${sai.map(linha).join('')}</ul>` : '');
 
-  const c = data.custo || {};
-  const elCusto = document.getElementById('me-custo');
-  if (c.acao === 'restaurado' || c.acao === 'recalculado') {
-    elCusto.style.color = '';
-    elCusto.innerHTML = `Custo de "${esc(data.produto)}": ${fmtCusto(c.custo_atual)} → <strong>${fmtCusto(c.custo_novo)}</strong><br><span class="muted">${esc(c.motivo)}</span>`;
-  } else {
-    elCusto.style.color = '#b5610a';
-    elCusto.innerHTML = '⚠ ' + esc(c.motivo || '');
-  }
+  // Lote 20: o estorno mexe só em quantidades; o texto (custo não muda) vem do banco
+  document.getElementById('me-custo').textContent = (data.custo || {}).motivo || '';
 
   if (!data.pode_estornar) {
     mostrarErroEstorno('<strong>Estorno bloqueado — saldo insuficiente:</strong><ul style="margin:4px 0 0 18px; padding:0;">'

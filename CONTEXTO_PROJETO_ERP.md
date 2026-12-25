@@ -149,7 +149,7 @@ copiar/colar e cliques guiados passo a passo.
   calcula custo.
   **Desde 2026-10-08 (Lote 8)** também grava na OP o custo/saldo do produto
   antes e depois (`custo_produto_antes/depois`, `saldo_produto_antes`,
-  `custo_alterado_pela_op`) — usado pelo estorno.
+  `custo_alterado_pela_op`) — só histórico; desde o Lote 20 o estorno não usa.
 - `previa_estorno_ordem_producao(op)` / `estornar_ordem_producao(op, obs)` —
   estorno de OP concluída (Lote 8). Ver seção "Estorno de OP".
 - `criar_pedido_venda` / `cancelar_pedido_venda` / `excluir_pedido_venda` —
@@ -1001,35 +1001,19 @@ caso das 227 caixas 30x12,3x8 em 08/10).
   saldo suficiente naquele local, bloqueia e diz quanto falta e onde mais o
   produto está (ex: transferido pro Full → transferir de volta antes).
   Componentes que voltam nunca bloqueiam.
-- **Custo** (decisão: opção 2 — desfazer o efeito no custo médio, só do
-  produto feito; componentes não mudam):
-  - OP sem registro de custo (as 13 concluídas antes do Lote 8) → custo mantido + aviso "confira".
-  - Conclusão não mexeu no custo (componente sem custo) → mantido.
-  - Nada mexeu no custo depois da OP (custo atual = custo logo depois da OP e
-    nenhuma compra/produção posterior **não estornada**) → volta EXATO ao
-    `custo_produto_antes`.
-  - Outra entrada mexeu depois → conta inversa da média ponderada
-    `(custo_atual × saldo_total − qtd_OP × custo_unit_OP) / (saldo_total − qtd_OP)`
-    (aproximado); se o saldo restante ≤ 0, o resultado ≤ 0, ou a OP tinha
-    **substituído** o custo (saldo/custo anterior ≤ 0 em `calc_custo_medio`)
-    → mantém + aviso.
+- **Custo: o estorno NÃO mexe em custo** — regra do dono (Lote 20, 25/12/2026): estorno de OP mexe só em
+  quantidades. Substitui a decisão antiga ("opção 2", desfazer o efeito no custo médio). Ver seção "Lote 20".
 - **Travas** (trigger `trg_ordens_producao_proteger`): OP `concluida`/
   `estornada` **não pode ser excluída**; status de OP concluída/estornada não
   muda "na mão" (só `estornar_ordem_producao`, via flag de sessão
   `erp.op_estorno`). Efeito colateral aceito: produto com OP estornada não pode
   mais ser excluído (`excluir_produto` bloqueia por existir OP).
 - **Tela Produção**: botão **Estornar** só em OP concluída → janela com prévia
-  (volta / sai, saldo antes→depois, efeito no custo, bloqueios) + observação
+  (volta / sai, saldo antes→depois, aviso de que o custo não muda, bloqueios) + observação
   opcional; badge roxo "estornada" com data/usuário/observação; botão Excluir
   some em OP concluída/estornada. Textos no bloco `TEXTOS` (`BTN_ESTORNAR_OP`,
   `ESTORNO_OP_*`).
 - Funções `security definer`, liberadas só pra `authenticated`.
-- **Gotcha de teste**: num único RUN o `now()` é o mesmo pra tudo — o teste do
-  Lote 8b "empurra" o horário de cada OP de teste pra simular OPs em sequência
-  (a regra de "entrada posterior" usa `created_at >` horário da OP).
-- Limitação conhecida: se uma OC recebida **depois** da OP for estornada
-  **depois** do estorno da OP, o `custo_anterior` da OC pode trazer de volta o
-  custo com a OP embutida (caso raro; conferir custo).
 
 ## Canal e modalidade de envio + varredura de pedidos (Lote 9 — 2026-10-29)
 
@@ -1478,3 +1462,19 @@ pedido real: mapeamento de modalidade de envio Shopee (hoje só Full; resto vira
 - **Se precisar rodar de novo**: antes, reler `last_value`/`is_called` da sequência e o maior `numero` (somente leitura, sem `nextval`).
 - Teste em banco isolado: `tests/oc-numero-identity.test.mjs` (Postgres 17 + PostgREST locais + `index.html` real no
   navegador). Nunca apontar para a produção; o `preview.html` publicado usa a mesma base da produção.
+
+## Lote 20 — Estorno de OP não mexe em custo — 2026-12-25
+
+- **Status: NÃO aplicado em produção** (branch `lote20-estorno-op-sem-custo`, aguarda OK do JG).
+  SQL: `sql/2026-12-25_lote20_estorno_op_sem_custo.sql`. Ordem: **banco primeiro**, depois `index.html`/`preview.html`.
+- **Regra do dono**: estorno de OP mexe **só em quantidades, nunca em custo**. O Lote 8b gravava
+  `produtos.custo_atual` no estorno.
+- **O que mudou**: `estornar_ordem_producao` não faz mais `UPDATE` em `produtos`; `previa_estorno_ordem_producao` não
+  calcula custo (devolve `custo.acao = 'mantido'`, `custo_novo = null` e o texto mostrado na janela). Devolução de
+  componentes, retirada do produto, bloqueio por saldo, data/usuário/observação e travas continuam iguais.
+- Conferido em produção (só leitura) em 25/12/2026: nenhum estorno de OP tinha sido executado; nada a corrigir.
+- **Consequência**: depois do estorno, o custo do produto fica como a OP deixou. Se ela tinha deixado o custo errado,
+  ajustar à mão no cadastro do produto.
+- **Fora deste lote**: `estornar_ordem_compra` continua devolvendo o custo anterior dos produtos (o JG vai decidir à parte).
+- `concluir_ordem_producao` não mudou: concluir OP continua atualizando o custo médio.
+- Teste em banco isolado: `tests/estorno-op-sem-custo.test.mjs`. Nunca apontar para a produção.
