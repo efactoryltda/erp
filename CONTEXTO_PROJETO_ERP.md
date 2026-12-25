@@ -846,7 +846,8 @@ faturamento: o faturamento continua sendo `pedidos_venda.valor_total`.
 - **Custo** (`vw_custo_unitario`): ficha técnica completa → custo da ficha
   (kit = soma dos componentes, todos os níveis, via `vw_custo_ficha`); ficha
   com componente sem custo → SEM CUSTO; sem ficha → `custo_atual` se > 0.
-  Custo calculado AO VIVO (decisão do dono, enquanto os custos são preenchidos).
+  Era calculado AO VIVO; desde o Lote 21 (25/12/2026) o custo é CONGELADO na venda e a origem do custo é
+  explícita por produto — ver seção "Lote 21" (vale quando o lote estiver aplicado em produção).
   Venda sem custo: aviso na tela e fica fora do lucro, mas soma no valor a
   receber. Lucro = líquido − custo (sem imposto). Pedido com 2+ pagamentos:
   custo dividido pelo bruto de cada pagamento. Aporte/outros: fora do lucro.
@@ -1479,3 +1480,27 @@ pedido real: mapeamento de modalidade de envio Shopee (hoje só Full; resto vira
 - **Fora deste lote**: `estornar_ordem_compra` continua devolvendo o custo anterior dos produtos (o JG vai decidir à parte).
 - `concluir_ordem_producao` não mudou: concluir OP continua atualizando o custo médio.
 - Teste em banco isolado: `tests/estorno-op-sem-custo.test.mjs`. Nunca apontar para a produção.
+
+## Lote 21 — Reforma de custo: origem, custo congelado na venda e Corrigir OC — 2026-12-25
+
+- **Status: NÃO aplicado em produção** (branch `lote21-reforma-custo`, aguarda OK do JG). Ordem: `sql/2026-12-25_lote21a…`
+  → `21b…` → `21c…` (banco) e **só depois** `index.html`/`preview.html`. Antes de aplicar: refazer o resumo do carimbo com os dados do dia.
+- **Dois custos por produto**: `produtos.custo_atual` (média de compras/produções ou digitado) e o custo do lucro
+  (`vw_custo_unitario`), que segue `produtos.origem_custo`: `ficha` = soma dos componentes; `compra_producao` = `custo_atual`.
+  Quem tem ficha começa em `ficha`, menos KIT1000SACO1925 e KIT1000SACO2030 (comprados prontos). Primeira linha de ficha
+  muda a origem para `ficha`; sem ficha volta para `compra_producao`. Com origem `ficha` o banco recusa custo digitado.
+- **`custo_historico`**: toda mudança de `custo_atual` (compra, producao, estorno_compra, digitado), com data, números e usuário.
+  O passado foi reconstruído das OCs/OPs (`estimado = true`); as OCs lançadas em 29/09/2026 valem pela data da OC.
+  **Nunca** mudar `custo_atual` por fora sem querer: qualquer UPDATE direto entra como "digitado" e bloqueia o estorno da OC anterior.
+- **Custo congelado**: `pedido_itens.custo_unitario_venda` (+ `custo_composicao`, `custo_data_ref`, `custo_fonte`), gravado por
+  trigger em qualquer canal com o custo da DATA DO PEDIDO. Sem custo: fica ao vivo e congela quando existir (`congelar_vendas_pendentes`,
+  chamada a cada mudança de custo e de hora em hora pelo cron `congelar-custo-vendas`). Ficha mexida há menos de 2 h: espera.
+  Canal novo (ex.: TikTok) não precisa fazer nada: basta inserir em `pedidos_venda` e `pedido_itens`.
+- **Relatórios** (`contas_receber_base`, `dashboard_gerencial`): `coalesce(custo congelado, custo ao vivo)`. "Valor em estoque" segue `custo_atual`.
+- **Receber OC**: mesma média ponderada com frete rateado. **Estornar OC**: devolve o custo anterior; bloqueia se alguém digitou custo
+  depois (libera se o custo for voltado ao valor que a OC deixou); vendas já feitas mantêm o custo congelado. **Estorno de OP**: só quantidades.
+- **Corrigir OC** (`previa_corrigir_ordem_compra` / `corrigir_ordem_compra`): muda preço, quantidade, fator, frete, despesas e rateio de OC
+  recebida; refaz as médias seguintes (compras e produções) e só as vendas que dependiam dela. A prévia roda a mesma conta e desfaz tudo.
+  Custo digitado depois prevalece. Valores antigos em `oc_correcoes` / `oc_correcoes_vendas`. Não altera o registro das OPs nem consumo próprio.
+- **Concorrência**: vendas/compras/produções usam trava compartilhada (`custo_travar(false)`); Corrigir OC usa a exclusiva.
+- Teste em banco isolado: `tests/custo-lote21.test.mjs` (estrutura em `tests/fixtures/`). Nunca apontar para a produção.

@@ -818,7 +818,7 @@
         <table><thead><tr>
           <th class="cr-sel"></th><th>Liberação / vencimento</th><th>Canal</th><th>Pedido / descrição</th><th>Venda</th>
           <th class="num" title="O que entra de fato (passe o mouse no valor pra ver o detalhamento)">Líquido</th>
-          <th class="num">Custo</th><th class="num">Lucro</th><th>Status</th><th></th>
+          <th class="num" title="Custo congelado no dia da venda. Compras e custos novos não mudam vendas já feitas.">Custo</th><th class="num">Lucro</th><th>Status</th><th></th>
         </tr></thead>
           <tbody id="cr-tbody"></tbody>
         </table>
@@ -1151,6 +1151,13 @@
         </div>
         <div class="field"><label data-t="PRODUTOS_LABEL_UNIDADE">Unidade *</label><input type="text" id="p-unidade" placeholder="UN, KG, RL..." required></div>
         <div class="field"><label data-t="PRODUTOS_LABEL_CUSTO">Custo atual</label><input type="number" step="any" min="0" id="p-custo" placeholder="0.00"></div>
+        <div class="field"><label data-t="PRODUTOS_LABEL_ORIGEM_CUSTO" for="p-origem-custo">Origem do custo</label>
+          <select id="p-origem-custo">
+            <option value="compra_producao">Compra/produção (custo atual)</option>
+            <option value="ficha">Ficha técnica (componentes)</option>
+          </select>
+          <span class="muted" id="p-custo-dica" style="font-size:12px; max-width:320px;"></span>
+        </div>
         <div class="field"><label data-t="PRODUTOS_LABEL_PRECO">Preço de venda</label><input type="number" step="0.01" id="p-preco" placeholder="0.00"></div>
         <div class="field"><label data-t="PRODUTOS_LABEL_ESTMIN">Estoque mínimo</label><input type="number" step="0.001" id="p-min" placeholder="0"></div>
         <div class="field"><label data-t="PRODUTOS_LABEL_SKUML">SKU no Mercado Livre</label><input type="text" id="p-sku-ml" placeholder="opcional"></div>
@@ -1491,6 +1498,7 @@
           <button type="submit" data-t="BTN_ADD_ITEM_OC">Adicionar item</button>
         </form>
         <div class="oc-dica" id="oc-i-dica" style="margin-bottom:14px;">&nbsp;</div>
+        <div class="aviso" id="oc-i-aviso-origem" style="display:none;"></div>
         <div id="oc-avisos"></div>
         <div class="tabela-rolavel">
           <table><thead>
@@ -1772,6 +1780,27 @@
     </div>
   </div>
 
+  <div id="modal-corrigir-oc" class="modal-overlay">
+    <div class="modal-box" id="co-form" style="max-width:760px; width:94%; max-height:92vh; overflow:auto;">
+      <h3 id="co-titulo">Corrigir OC</h3>
+      <p class="muted" data-t="CORRIGIR_OC_EXPLICACAO">Corrija o que foi lançado errado nesta compra.</p>
+      <div class="tabela-rolavel"><table><thead><tr><th>Produto</th><th class="num">Qtd. comprada</th><th class="num">Fator</th><th class="num">Preço unit. (R$)</th></tr></thead><tbody id="co-itens"></tbody></table></div>
+      <div class="oc-grid" style="margin-top:10px;">
+        <div class="field"><label for="co-frete">Frete (R$)</label><input type="number" step="0.01" min="0" id="co-frete"></div>
+        <div class="field"><label for="co-despesas">Outras despesas (R$)</label><input type="number" step="0.01" min="0" id="co-despesas"></div>
+        <div class="field"><label for="co-rateio">Ratear frete por</label><select id="co-rateio"><option value="valor">Valor de cada item</option><option value="peso">Peso de cada item</option></select></div>
+        <div class="field largo"><label for="co-motivo">Motivo da correção *</label><input type="text" id="co-motivo" maxlength="300" placeholder="ex: preço digitado errado, conferido na NF"></div>
+      </div>
+      <div id="co-previa" style="font-size:14px;"></div>
+      <div id="co-erro" style="color:var(--danger); font-size:13px; margin:10px 0;"></div>
+      <div class="modal-botoes">
+        <button type="button" class="secondary" id="co-cancelar">Cancelar</button>
+        <button type="button" class="secondary" id="co-ver">Ver prévia</button>
+        <button type="button" id="co-confirmar" disabled>Confirmar correção</button>
+      </div>
+    </div>
+  </div>
+
   <div id="modal-estorno-op" class="modal-overlay">
     <div class="modal-box">
       <h3 id="me-titulo" data-t="MODAL_ESTORNO_OP_TITULO">Estornar ordem de produção</h3>
@@ -1927,6 +1956,11 @@ const TEXTOS = {
   PRODUTOS_LABEL_TIPO: 'Tipo *',
   PRODUTOS_LABEL_UNIDADE: 'Unidade *',
   PRODUTOS_LABEL_CUSTO: 'Custo atual',
+  PRODUTOS_LABEL_ORIGEM_CUSTO: 'Origem do custo',
+  PRODUTOS_DICA_CUSTO_FICHA: 'Campo travado: o custo deste produto vem da ficha técnica. Para mudar, altere o custo dos componentes. Se ele é comprado pronto, troque a origem para "Compra/produção".',
+  PRODUTOS_DICA_CUSTO_COMPRA: 'O lucro usa este custo: média das compras e produções, ou o valor digitado aqui.',
+  PRODUTOS_DICA_SEM_FICHA: 'Sem ficha técnica: o lucro usa este custo. A opção "Ficha técnica" libera depois que a ficha for cadastrada.',
+  FICHA_AVISO_ORIGEM: 'Primeira ficha deste produto: a partir de agora o custo dele no lucro vem da ficha técnica. Se ele é comprado pronto, abra Produtos → Editar e troque a origem do custo para "Compra/produção".',
   PRODUTOS_LABEL_PRECO: 'Preço de venda',
   PRODUTOS_LABEL_ESTMIN: 'Estoque mínimo',
   PRODUTOS_LABEL_SKUML: 'SKU no Mercado Livre',
@@ -2092,6 +2126,9 @@ const TEXTOS = {
   BTN_ADD_ITEM_OC: 'Adicionar item',
   BTN_RECEBER_OC: 'Receber (dar entrada no estoque)',
   BTN_ESTORNAR_OC: 'Estornar recebimento',
+  BTN_CORRIGIR_OC: 'Corrigir OC',
+  CORRIGIR_OC_EXPLICACAO: 'Corrija o que foi lançado errado nesta compra. O ERP refaz o custo médio daqui em diante e o custo das vendas que dependiam dela. Para trocar, incluir ou remover produto, use "Estornar recebimento".',
+  OC_AVISO_ORIGEM_FICHA: 'o custo no lucro vem da ficha técnica: esta compra entra no estoque, mas não muda o lucro das vendas dele. Se você compra este produto pronto, troque a origem do custo para "Compra/produção" em Produtos → Editar.',
   BTN_CANCELAR_OC: 'Cancelar OC',
   BTN_REABRIR_OC: 'Reabrir como rascunho',
   BTN_EXCLUIR_OC: 'Excluir',
@@ -2521,6 +2558,7 @@ async function loadProdutos(){
   const { data, error } = await supabaseClient.from('produtos').select('*').order('nome');
   if (error) { console.error(error); return; }
   ultimosProdutosCache = data;
+  if (!editandoProdutoId) atualizarCampoCusto();
   renderTabelaProdutos();
   preencherSelectsDeProdutos(data);
   loadDashboard();
@@ -2548,7 +2586,7 @@ function renderTabelaProdutos(){
       <td><span class="badge ${p.tipo === 'produto_acabado' ? 'acabado' : 'materia'}">${p.tipo === 'produto_acabado' ? 'Acabado' : 'Matéria-prima'}</span></td>
       <td>${p.unidade_medida}</td>
       <td>${p.ncm ? esc(p.ncm) + (p.ncm_validado ? ' <span title="Conferido pelo contador">✔</span>' : ' <span class="muted" title="Ainda não conferido pelo contador">?</span>') : '<span class="muted">—</span>'}</td>
-      <td>${fmtCusto(p.custo_atual)}</td>
+      <td>${fmtCusto(p.custo_atual)}${p.origem_custo === 'ficha' ? '<span class="sub">lucro usa a ficha</span>' : ''}</td>
       <td>${fmtMoeda(p.preco_venda)}</td>
       <td>${p.ativo ? 'Sim' : 'Não'}</td>
       <td><button class="secondary" onclick="editarProduto('${p.id}')">Editar</button></td>
@@ -3058,7 +3096,6 @@ async function editarProduto(id){
   document.getElementById('p-nome').value = produto.nome;
   document.getElementById('p-tipo').value = produto.tipo;
   document.getElementById('p-unidade').value = produto.unidade_medida;
-  document.getElementById('p-custo').value = produto.custo_atual || '';
   document.getElementById('p-preco').value = produto.preco_venda || '';
   document.getElementById('p-min').value = produto.estoque_minimo || '';
   document.getElementById('p-sku-ml').value = produto.sku_ml || '';
@@ -3083,14 +3120,35 @@ async function editarProduto(id){
   document.getElementById('p-anuncio3').value = anuncioPorCanal.ml_conta3 || '';
 
   editandoProdutoId = id;
+  document.getElementById('p-origem-custo').value = produto.origem_custo || 'compra_producao';
+  atualizarCampoCusto();
   document.getElementById('btn-salvar-produto').textContent = 'Salvar alterações';
   document.getElementById('btn-cancelar-edicao-produto').style.display = 'inline-block';
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+// Origem "ficha": campo de custo travado, mostrando o custo que vem da ficha (Lote 21)
+let custoFichaCache = {};
+function atualizarCampoCusto(){
+  const produto = editandoProdutoId ? ultimosProdutosCache.find(p => p.id === editandoProdutoId) : null;
+  const sel = document.getElementById('p-origem-custo');
+  const campo = document.getElementById('p-custo');
+  const temFicha = !!(produto && producaoComFicha.has(produto.id));
+  sel.querySelector('option[value="ficha"]').disabled = !temFicha;
+  const porFicha = sel.value === 'ficha';
+  campo.disabled = porFicha;
+  const cf = produto ? custoFichaCache[produto.id] : null;
+  if (porFicha) campo.value = cf ? Number(Number(cf.custo_ficha).toFixed(6)) : '';
+  else if (produto) campo.value = produto.custo_atual || '';
+  document.getElementById('p-custo-dica').textContent = porFicha ? TEXTOS.PRODUTOS_DICA_CUSTO_FICHA
+    : temFicha ? TEXTOS.PRODUTOS_DICA_CUSTO_COMPRA : TEXTOS.PRODUTOS_DICA_SEM_FICHA;
+}
+document.getElementById('p-origem-custo').addEventListener('change', atualizarCampoCusto);
+
 document.getElementById('btn-cancelar-edicao-produto').addEventListener('click', () => {
   editandoProdutoId = null;
   document.getElementById('form-produto').reset();
+  atualizarCampoCusto();
   document.getElementById('btn-salvar-produto').textContent = 'Salvar produto';
   document.getElementById('btn-cancelar-edicao-produto').style.display = 'none';
 });
@@ -3155,7 +3213,6 @@ document.getElementById('form-produto').addEventListener('submit', async (e) => 
     nome: document.getElementById('p-nome').value,
     tipo: document.getElementById('p-tipo').value,
     unidade_medida: document.getElementById('p-unidade').value,
-    custo_atual: parseFloat(document.getElementById('p-custo').value) || 0,
     preco_venda: document.getElementById('p-preco').value ? parseFloat(document.getElementById('p-preco').value) : null,
     estoque_minimo: parseFloat(document.getElementById('p-min').value) || 0,
     sku_ml: document.getElementById('p-sku-ml').value.trim() || null,
@@ -3173,6 +3230,16 @@ document.getElementById('form-produto').addEventListener('submit', async (e) => 
     origem: fiscal.origem,
     ncm_validado: fiscal.validado,
   };
+  // custo só vai pro banco se a pessoa mudou (senão um formulário aberto antes de uma compra
+  // apagaria a média nova) e nunca quando ele vem da ficha
+  const origemCusto = document.getElementById('p-origem-custo').value;
+  const custoDigitado = parseFloat(document.getElementById('p-custo').value) || 0;
+  const produtoAntes = editandoProdutoId ? ultimosProdutosCache.find(p => p.id === editandoProdutoId) : null;
+  if (!produtoAntes) payload.custo_atual = custoDigitado;
+  else {
+    if (origemCusto !== produtoAntes.origem_custo) payload.origem_custo = origemCusto;
+    if (origemCusto !== 'ficha' && custoDigitado !== Number(produtoAntes.custo_atual || 0)) payload.custo_atual = custoDigitado;
+  }
 
   try {
     let produtoId = editandoProdutoId;
@@ -3200,6 +3267,7 @@ document.getElementById('form-produto').addEventListener('submit', async (e) => 
 
     editandoProdutoId = null;
     e.target.reset();
+    atualizarCampoCusto();
     document.getElementById('btn-salvar-produto').textContent = 'Salvar produto';
     document.getElementById('btn-cancelar-edicao-produto').style.display = 'none';
     loadProdutos();
@@ -3262,17 +3330,20 @@ document.getElementById('form-ficha').addEventListener('submit', async (e) => {
     produto_materia_prima_id: document.getElementById('f-materia').value,
     quantidade_necessaria: parseFloat(document.getElementById('f-qtd').value),
   };
+  const primeiraFicha = !producaoComFicha.has(payload.produto_acabado_id);
   const { error } = await supabaseClient.from('ficha_tecnica_itens').insert(payload);
   if (error) { alert('Erro: ' + error.message); return; }
   e.target.reset();
   loadFichaTecnica();
+  loadProdutos();   // a origem do custo pode ter mudado
+  if (primeiraFicha) alert(TEXTOS.FICHA_AVISO_ORIGEM);
 });
 
 async function loadFichaTecnica(){
   const [{ data, error }, { data: custos, error: errCustos }] = await Promise.all([
     supabaseClient
       .from('ficha_tecnica_itens')
-      .select('id, quantidade_necessaria, produto_acabado_id, produto_materia_prima_id, produto_acabado:produtos!ficha_tecnica_itens_produto_acabado_id_fkey(nome, sku_interno, custo_atual), materia_prima:produtos!ficha_tecnica_itens_produto_materia_prima_id_fkey(nome, sku_interno, unidade_medida, tipo, custo_atual)')
+      .select('id, quantidade_necessaria, produto_acabado_id, produto_materia_prima_id, produto_acabado:produtos!ficha_tecnica_itens_produto_acabado_id_fkey(nome, sku_interno, custo_atual, origem_custo), materia_prima:produtos!ficha_tecnica_itens_produto_materia_prima_id_fkey(nome, sku_interno, unidade_medida, tipo, custo_atual, origem_custo)')
       .order('created_at'),
     supabaseClient.from('vw_custo_ficha').select('*')
   ]);
@@ -3284,9 +3355,10 @@ async function loadFichaTecnica(){
   // custo de cada produto que tem ficha (calculado no banco, descendo todos os níveis)
   const custoFicha = {};
   (custos || []).forEach(c => custoFicha[c.produto_id] = c);
-  // custo unitário de um componente: se ele tem ficha própria (ex: Rolo), usa o custo pela ficha;
+  custoFichaCache = custoFicha;
+  // custo unitário de um componente: se a origem dele é a ficha (ex: Rolo), usa o custo pela ficha;
   // senão, o custo atual (médio) dele — igual ao cálculo do banco
-  const custoComponente = (item) => custoFicha[item.produto_materia_prima_id]
+  const custoComponente = (item) => custoFicha[item.produto_materia_prima_id] && item.materia_prima && item.materia_prima.origem_custo === 'ficha'
     ? Number(custoFicha[item.produto_materia_prima_id].custo_ficha)
     : Number(item.materia_prima ? item.materia_prima.custo_atual || 0 : 0);
 
@@ -3341,6 +3413,7 @@ async function loadFichaTecnica(){
     const custoAtual = grupo.produto ? Number(grupo.produto.custo_atual || 0) : 0;
     const obs = cf && cf.componentes_sem_custo > 0
       ? `<span class="var-sobe">⚠ Sem custo: ${esc(cf.nomes_sem_custo)}</span>`
+      : grupo.produto && grupo.produto.origem_custo !== 'ficha' ? '<span class="muted">Origem "Compra/produção": o lucro usa o custo atual</span>'
       : (custoAtual > 0 ? '' : '<span class="muted">Ainda não produzido/comprado</span>');
     const tr = document.createElement('tr');
     tr.innerHTML = `
@@ -3356,6 +3429,7 @@ async function excluirFichaItem(id){
   const { error } = await supabaseClient.from('ficha_tecnica_itens').delete().eq('id', id);
   if (error) { alert('Erro: ' + error.message); return; }
   loadFichaTecnica();
+  loadProdutos();
 }
 
 // ============================================================
@@ -3811,6 +3885,7 @@ async function abrirOC(id){
   });
   document.getElementById('form-oc-item').style.display = data.status === 'rascunho' ? 'flex' : 'none';
   document.getElementById('oc-i-dica').style.display = data.status === 'rascunho' ? 'block' : 'none';
+  document.getElementById('oc-i-aviso-origem').style.display = 'none';
 
   renderAcoesOC();
   await loadItensOC();
@@ -3825,6 +3900,7 @@ function renderAcoesOC(){
     botoes.push(`<button type="button" class="secondary" onclick="mudarStatusOC('cancelada')">${TEXTOS.BTN_CANCELAR_OC}</button>`);
     botoes.push(`<button type="button" class="danger" onclick="excluirOC()">${TEXTOS.BTN_EXCLUIR_OC}</button>`);
   } else if (st === 'recebida') {
+    botoes.push(`<button type="button" class="secondary" onclick="abrirCorrigirOC()">${TEXTOS.BTN_CORRIGIR_OC}</button>`);
     botoes.push(`<button type="button" class="secondary" onclick="estornarOC()">${TEXTOS.BTN_ESTORNAR_OC}</button>`);
   } else if (st === 'cancelada') {
     botoes.push(`<button type="button" class="secondary" onclick="mudarStatusOC('rascunho')">${TEXTOS.BTN_REABRIR_OC}</button>`);
@@ -3861,6 +3937,7 @@ async function loadItensOC(){
     .order('created_at');
   if (error) { console.error(error); return; }
   const itens = data || [];
+  ocItensCache = itens;
   const editavel = ocAtual.status === 'rascunho';
   const tbody = document.getElementById('tabela-oc-itens');
   tbody.innerHTML = '';
@@ -3906,14 +3983,105 @@ async function loadItensOC(){
   if (despesas > 0 && itens.length && itens.every(i => i.frete_rateado === null)) {
     avisos.push('Não há base para ratear o frete (itens sem valor ou sem peso).');
   }
-  document.getElementById('oc-avisos').innerHTML = avisos.map(a => `<div class="aviso">⚠ ${a}</div>`).join('');
+  if (editavel) itens.filter(i => (produtoDoCache(i.produto_id) || {}).origem_custo === 'ficha')
+    .forEach(i => avisos.push(`<strong>${esc(i.produto_nome)}</strong>: ${esc(TEXTOS.OC_AVISO_ORIGEM_FICHA)}`));
+  let historico = '';
+  if (ocAtual.status === 'recebida') {
+    const idOc = ocAtual.id;
+    const { data: corr } = await supabaseClient.from('oc_correcoes').select('criado_em, usuario_email, motivo, resumo').eq('ordem_compra_id', idOc).order('criado_em', { ascending: false });
+    if (!ocAtual || ocAtual.id !== idOc) return;
+    historico = (corr || []).map(c => `<div class="muted" style="margin-bottom:6px;">Corrigida em ${new Date(c.criado_em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}${c.usuario_email ? ' por ' + esc(c.usuario_email) : ''}: ${esc(c.motivo)} (${Number(c.resumo.vendas)} ${Number(c.resumo.vendas) === 1 ? 'venda recalculada' : 'vendas recalculadas'})</div>`).join('');
+  }
+  document.getElementById('oc-avisos').innerHTML = avisos.map(a => `<div class="aviso">⚠ ${a}</div>`).join('') + historico;
 }
+
+// ---- corrigir OC recebida (Lote 21): prévia do banco (não grava nada) → confirmar ----
+let ocItensCache = [];
+let ocCorrecaoAssinatura = null;
+
+function abrirCorrigirOC(){
+  if (!ocAtual || ocAtual.status !== 'recebida') return;
+  document.getElementById('co-titulo').textContent = TEXTOS.BTN_CORRIGIR_OC + ' #' + ocAtual.numero;
+  document.getElementById('co-frete').value = Number(ocAtual.frete);
+  document.getElementById('co-despesas').value = Number(ocAtual.outras_despesas);
+  document.getElementById('co-rateio').value = ocAtual.criterio_rateio;
+  document.getElementById('co-motivo').value = '';
+  document.getElementById('co-itens').innerHTML = ocItensCache.map(i => `
+    <tr data-item="${i.id}"><td>${esc(i.produto_nome)}<span class="sub">${esc(i.sku_interno)}</span></td>
+      <td class="num"><input type="number" class="co-q" step="0.001" min="0.001" value="${Number(i.quantidade_compra)}" style="width:110px; min-width:0; padding:7px 9px; border:1px solid #d9d6cf; border-radius:8px; font:inherit; text-align:right;" aria-label="Quantidade"></td>
+      <td class="num"><input type="number" class="co-f" step="0.000001" min="0.000001" value="${Number(i.fator_conversao)}" style="width:100px; min-width:0; padding:7px 9px; border:1px solid #d9d6cf; border-radius:8px; font:inherit; text-align:right;" aria-label="Fator"></td>
+      <td class="num"><input type="number" class="co-p" step="0.0001" min="0" value="${Number(i.preco_unitario_compra)}" style="width:110px; min-width:0; padding:7px 9px; border:1px solid #d9d6cf; border-radius:8px; font:inherit; text-align:right;" aria-label="Preço"></td></tr>`).join('');
+  invalidarPreviaOC();
+  document.getElementById('modal-corrigir-oc').style.display = 'flex';
+}
+function fecharCorrigirOC(){ document.getElementById('modal-corrigir-oc').style.display = 'none'; invalidarPreviaOC(); }
+function invalidarPreviaOC(){
+  ocCorrecaoAssinatura = null;
+  document.getElementById('co-confirmar').disabled = true;
+  document.getElementById('co-previa').innerHTML = '';
+  document.getElementById('co-erro').textContent = '';
+}
+function dadosCorrecaoOC(){
+  const n = (el) => parseFloat(el.value);
+  return {
+    frete: n(document.getElementById('co-frete')) || 0,
+    outras_despesas: n(document.getElementById('co-despesas')) || 0,
+    criterio_rateio: document.getElementById('co-rateio').value,
+    itens: [...document.querySelectorAll('#co-itens tr')].map(tr => ({ id: tr.dataset.item,
+      quantidade_compra: n(tr.querySelector('.co-q')), fator_conversao: n(tr.querySelector('.co-f')), preco_unitario_compra: n(tr.querySelector('.co-p')) })),
+  };
+}
+document.getElementById('co-form').addEventListener('input', (e) => { if (e.target.id !== 'co-motivo') invalidarPreviaOC(); });
+document.getElementById('co-cancelar').addEventListener('click', fecharCorrigirOC);
+document.getElementById('co-ver').addEventListener('click', async () => {
+  invalidarPreviaOC();
+  const btn = document.getElementById('co-ver');
+  const dados = dadosCorrecaoOC();
+  if (dados.itens.some(i => !(i.quantidade_compra > 0) || !(i.fator_conversao > 0) || !(i.preco_unitario_compra >= 0))) {
+    document.getElementById('co-erro').textContent = 'Confira os itens: quantidade e fator maiores que zero, e preço preenchido.'; return;
+  }
+  btn.disabled = true;
+  document.getElementById('co-previa').innerHTML = '<span class="muted">Calculando prévia…</span>';
+  const { data, error } = await supabaseClient.rpc('previa_corrigir_ordem_compra', { p_ordem_id: ocAtual.id, p_dados: dados });
+  btn.disabled = false;
+  if (JSON.stringify(dados) !== JSON.stringify(dadosCorrecaoOC())) { invalidarPreviaOC(); return; }   // mudou enquanto calculava
+  if (error) { document.getElementById('co-previa').innerHTML = ''; document.getElementById('co-erro').textContent = error.message; return; }
+  const sinal = (v) => (Number(v) > 0 ? '+' : '') + fmtMoeda(v);
+  const mudou = (data.custos || []).filter(c => Number(c.antes) !== Number(c.depois));
+  const linhaCusto = c => `<tr><td>${esc(c.produto)}</td><td class="num">${fmtCusto(c.antes)}</td><td class="num"><strong>${fmtCusto(c.depois)}</strong></td></tr>`;
+  document.getElementById('co-previa').innerHTML =
+    `<h4 style="margin:12px 0 4px;">Custo atual no cadastro</h4>` + (mudou.length
+      ? `<div class="tabela-rolavel"><table><thead><tr><th>Produto</th><th class="num">Antes</th><th class="num">Depois</th></tr></thead><tbody>${mudou.map(linhaCusto).join('')}</tbody></table></div>`
+      : '<div class="muted">Não muda (compras ou custos posteriores já definem o custo de hoje).</div>')
+    + ((data.estoque || []).length ? `<h4 style="margin:12px 0 4px;">Estoque</h4>` + data.estoque.map(x => `<div>${esc(x.produto)}: ${Number(x.diferenca) > 0 ? '+' : ''}${fmt(x.diferenca)} (saldo fica ${fmt(x.saldo_depois)})</div>`).join('') : '')
+    + `<h4 style="margin:12px 0 4px;">Vendas recalculadas: ${Number(data.vendas)}</h4>` + ((data.meses || []).length
+      ? `<div class="tabela-rolavel"><table><thead><tr><th>Mês da venda</th><th class="num">Itens</th><th class="num">Custo antes</th><th class="num">Custo depois</th><th class="num">Lucro muda</th></tr></thead><tbody>${data.meses.map(m =>
+        `<tr><td>${esc(m.mes.slice(5) + '/' + m.mes.slice(0, 4))}</td><td class="num">${m.vendas}</td><td class="num">${fmtMoeda(m.custo_antes)}</td><td class="num">${fmtMoeda(m.custo_depois)}</td><td class="num"><strong>${sinal(m.mudanca_lucro)}</strong></td></tr>`).join('')}</tbody></table></div><div style="margin-top:6px;">Total: lucro ${sinal(data.mudanca_lucro)}</div>`
+      : '<div class="muted">Nenhuma venda dependia desta compra.</div>')
+    + '<div class="muted" style="margin-top:6px;">Nada foi gravado ainda.</div>';
+  ocCorrecaoAssinatura = data.assinatura;
+  document.getElementById('co-confirmar').disabled = false;
+});
+document.getElementById('co-confirmar').addEventListener('click', async () => {
+  const motivo = document.getElementById('co-motivo').value.trim();
+  if (motivo.length < 3) { document.getElementById('co-erro').textContent = 'Informe o motivo da correção.'; document.getElementById('co-motivo').focus(); return; }
+  const btn = document.getElementById('co-confirmar');
+  btn.disabled = true;
+  const { error } = await supabaseClient.rpc('corrigir_ordem_compra', { p_ordem_id: ocAtual.id, p_dados: dadosCorrecaoOC(), p_motivo: motivo, p_assinatura: ocCorrecaoAssinatura });
+  if (error) { invalidarPreviaOC(); document.getElementById('co-erro').textContent = error.message; return; }
+  fecharCorrigirOC();
+  await abrirOC(ocAtual.id);
+  loadEstoque(); loadProdutos(); loadFichaTecnica();
+});
 
 // ---- adicionar item ----
 async function aoEscolherProdutoOC(){
   const id = document.getElementById('oc-i-produto').value;
   const p = produtoDoCache(id);
   document.getElementById('oc-i-unid-estoque').textContent = p ? p.unidade_medida : '';
+  const avisoOrigem = document.getElementById('oc-i-aviso-origem');
+  avisoOrigem.style.display = p && p.origem_custo === 'ficha' ? 'block' : 'none';
+  avisoOrigem.textContent = p ? '⚠ ' + p.nome + ': ' + TEXTOS.OC_AVISO_ORIGEM_FICHA : '';
   if (!p) { atualizarDicaItemOC(); return; }
   document.getElementById('oc-i-local').value = p.tipo === 'materia_prima' ? 'materia_prima' : 'fisico';
   document.getElementById('oc-i-unidade').value = p.unidade_medida;
@@ -3978,6 +4146,7 @@ document.getElementById('form-oc-item').addEventListener('submit', async (e) => 
   document.getElementById('oc-i-fator').value = 1;
   document.getElementById('oc-i-preco').placeholder = '';
   document.getElementById('oc-i-unid-estoque').textContent = '';
+  document.getElementById('oc-i-aviso-origem').style.display = 'none';   // o aviso passa pra lista de itens
   atualizarDicaItemOC();
   await loadItensOC();
   document.getElementById('oc-i-produto').focus();
@@ -4002,7 +4171,7 @@ async function receberOC(){
 }
 
 async function estornarOC(){
-  if (!confirm(`Estornar o recebimento da OC #${ocAtual.numero}?\n\nIsso tira do estoque o que ela deu entrada, volta o custo dos produtos para o valor de antes e deixa a OC em rascunho para você corrigir e receber de novo.`)) return;
+  if (!confirm(`Estornar o recebimento da OC #${ocAtual.numero}?\n\nIsso tira do estoque o que ela deu entrada, volta o custo dos produtos para o valor de antes e deixa a OC em rascunho para você corrigir e receber de novo.\n\nAs vendas já feitas mantêm o custo congelado. Se o erro é só de preço, quantidade ou frete, prefira "Corrigir OC".`)) return;
   const { error } = await supabaseClient.rpc('estornar_ordem_compra', { p_ordem_id: ocAtual.id });
   if (error) { alert('Não foi possível estornar: ' + error.message); return; }
   await abrirOC(ocAtual.id);
